@@ -130,7 +130,7 @@ GET     /api/v1/bus-data                   Получить все записи 
 - Адрес: ул. Сибирская, 121, пгт. Междуреченский
 - Телефон: 8 (34677) 33463
 - Email: avtokond2000@yandex.ru
-- Сайт: https://avtokond-ugra.ru
+- Сайт: https://autokond-ugra.ru
 
 ---
 
