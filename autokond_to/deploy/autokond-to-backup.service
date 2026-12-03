@@ -1,0 +1,9 @@
+[Unit]
+Description=Autokond TO daily backup
+[Service]
+Type=oneshot
+User=www-data
+WorkingDirectory=/var/www/avtokond-ugra.ru
+EnvironmentFile=/etc/autokond-to.env
+ExecStart=/var/www/avtokond-ugra.ru/.venv-to/bin/python -m autokond_to.maintenance /var/backups/autokond-to
+UMask=0077

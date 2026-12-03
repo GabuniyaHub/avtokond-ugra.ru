@@ -1,0 +1,323 @@
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import time
+import warnings
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel, Field
+from .db import DATA, audit, db, initialize, password_hash
+from .ocr import FIELDS
+
+
+@asynccontextmanager
+async def lifespan(app):
+    initialize()
+    yield
+
+
+app = FastAPI(title='Автоконд-ТО', lifespan=lifespan)
+
+
+def user(request: Request):
+    token = request.cookies.get('to_session', '')
+    with db() as c:
+        row = c.execute('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.active=1', (hashlib.sha256(token.encode()).hexdigest(), time.time())).fetchone()
+    if not row:
+        raise HTTPException(401, 'Войдите в систему')
+    if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+        if not secrets.compare_digest(request.headers.get('x-csrf-token', ''), hashlib.sha256((token+':csrf').encode()).hexdigest()):
+            raise HTTPException(403, 'Обновите страницу: неверный CSRF-токен')
+    return dict(row)
+
+
+def require(u, role):
+    if role not in u['roles'].split(','):
+        raise HTTPException(403, 'Недостаточно прав')
+
+
+def document(c, doc_id, u):
+    row = c.execute('SELECT * FROM documents WHERE id=?', (doc_id,)).fetchone()
+    if not row or (row['uploaded_by'] != u['id'] and 'manager' not in u['roles'].split(',')):
+        raise HTTPException(404, 'Документ не найден')
+    return row
+
+
+class Login(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=200)
+
+
+@app.post('/to/api/login')
+def login(data: Login, response: Response, request: Request):
+    # Счётчик хранится в SQLite и переживает перезапуск API.
+    key = request.client.host if request.client else 'unknown'
+    with db() as c:
+        c.execute('CREATE TABLE IF NOT EXISTS login_attempts(ip TEXT,time REAL)')
+        c.execute('DELETE FROM login_attempts WHERE time<?', (time.time()-900,))
+        if c.execute('SELECT count(*) FROM login_attempts WHERE ip=?', (key,)).fetchone()[0] >= 15:
+            raise HTTPException(429, 'Слишком много попыток. Повторите через 15 минут')
+        c.execute('INSERT INTO login_attempts VALUES(?,?)', (key, time.time()))
+    with db() as c:
+        u = c.execute('SELECT * FROM users WHERE username=? AND active=1', (data.username,)).fetchone()
+        if not u or not secrets.compare_digest(password_hash(data.password, u['password_hash'].split(':')[0]), u['password_hash']):
+            raise HTTPException(401, 'Неверный логин или пароль')
+        token = secrets.token_urlsafe(32)
+        c.execute('INSERT INTO sessions VALUES(?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), u['id'], time.time()+28800))
+        audit(c, u['id'], 'users', u['id'], 'login')
+    response.set_cookie('to_session', token, httponly=True, secure=os.environ.get('TO_COOKIE_SECURE') == '1', samesite='strict', max_age=28800, path='/to')
+    return {'ok': True}
+
+
+@app.get('/to/api/me')
+def me(request: Request, u=Depends(user)):
+    return {'id': u['id'], 'username': u['username'], 'roles': u['roles'].split(','), 'csrf': hashlib.sha256((request.cookies['to_session']+':csrf').encode()).hexdigest()}
+
+
+@app.post('/to/api/logout')
+def logout(request: Request, response: Response, u=Depends(user)):
+    with db() as c:
+        c.execute('DELETE FROM sessions WHERE token_hash=?', (hashlib.sha256(request.cookies['to_session'].encode()).hexdigest(),))
+    response.delete_cookie('to_session', path='/to')
+    return {'ok': True}
+
+
+@app.post('/to/api/documents')
+async def upload(file: UploadFile = File(...), u=Depends(user)):
+    require(u, 'mechanic')
+    content = await file.read(10*1024*1024+1)
+    await file.close()
+    if len(content) > 10*1024*1024:
+        raise HTTPException(413, 'Максимальный размер — 10 МБ')
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(content)) as image:
+                fmt = image.format
+                if fmt not in ('JPEG', 'PNG') or image.width*image.height > 24000000:
+                    raise ValueError()
+                image.verify()
+    except Exception:
+        raise HTTPException(400, 'Нужен целый JPEG/PNG размером до 24 мегапикселей')
+    digest = hashlib.sha256(content).hexdigest()
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        existing = c.execute('SELECT id FROM documents WHERE uploaded_by=? AND sha256=?', (u['id'], digest)).fetchone()
+        if existing:
+            return {'id': existing['id'], 'duplicate': True}
+        directory = DATA / 'originals'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        path = 'originals/' + secrets.token_hex(24) + ('.jpg' if fmt == 'JPEG' else '.png')
+        try:
+            with (DATA/path).open('xb') as output:
+                output.write(content)
+            (DATA/path).chmod(0o600)
+            doc_id = c.execute('INSERT INTO documents(uploaded_by,sha256,path,media_type) VALUES(?,?,?,?)', (u['id'], digest, path, 'image/jpeg' if fmt == 'JPEG' else 'image/png')).lastrowid
+            job_id = c.execute("INSERT INTO recognition_jobs(document_id,model_id,initiated_by,status) VALUES(?,1,?,'queued')", (doc_id, u['id'])).lastrowid
+            audit(c, u['id'], 'documents', doc_id, 'upload')
+            c.commit()
+        except Exception:
+            (DATA/path).unlink(missing_ok=True)
+            raise
+    return {'id': doc_id, 'job_id': job_id, 'duplicate': False}
+
+
+@app.get('/to/api/documents')
+def documents(u=Depends(user)):
+    with db() as c:
+        return [dict(row) for row in c.execute('SELECT d.id,d.created_at,j.status,j.error FROM documents d LEFT JOIN recognition_jobs j ON j.id=(SELECT MAX(id) FROM recognition_jobs WHERE document_id=d.id) WHERE d.uploaded_by=? OR ? ORDER BY d.id DESC LIMIT 200', (u['id'], int('manager' in u['roles'].split(','))))]
+
+
+@app.get('/to/api/documents/{doc_id}/original')
+def original(doc_id: int, u=Depends(user)):
+    with db() as c:
+        doc = document(c, doc_id, u)
+        audit(c, u['id'], 'documents', doc_id, 'view_original')
+    return FileResponse(DATA/doc['path'], media_type=doc['media_type'], headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
+@app.get('/to/api/documents/{doc_id}/recognition')
+def recognition(doc_id: int, u=Depends(user)):
+    with db() as c:
+        document(c, doc_id, u)
+        job = c.execute('SELECT * FROM recognition_jobs WHERE document_id=? ORDER BY id DESC LIMIT 1', (doc_id,)).fetchone()
+        fields = [dict(r) for r in c.execute('SELECT * FROM recognized_fields WHERE job_id=?', (job['id'],))] if job else []
+        inspection = c.execute('SELECT id FROM inspections WHERE document_id=?', (doc_id,)).fetchone()
+    return {'job': dict(job) if job else None, 'fields': fields, 'inspection_id': inspection['id'] if inspection else None}
+
+
+@app.post('/to/api/documents/{doc_id}/retry')
+def retry(doc_id: int, u=Depends(user)):
+    require(u, 'mechanic')
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        document(c, doc_id, u)
+        if c.execute('SELECT 1 FROM inspections WHERE document_id=?', (doc_id,)).fetchone():
+            raise HTTPException(409, 'Осмотр уже подтверждён')
+        if c.execute("SELECT 1 FROM recognition_jobs WHERE document_id=? AND status IN ('queued','processing')", (doc_id,)).fetchone():
+            raise HTTPException(409, 'Задание уже выполняется')
+        job = c.execute("INSERT INTO recognition_jobs(document_id,model_id,initiated_by,status) VALUES(?,1,?,'queued')", (doc_id, u['id'])).lastrowid
+        audit(c, u['id'], 'recognition_jobs', job, 'retry')
+    return {'id': job}
+
+
+class Confirmation(BaseModel):
+    request_key: str = Field(min_length=16, max_length=100)
+    values: dict[str, str]
+    datetime: str
+    mileage: int = Field(ge=0, le=10000000)
+    result: str
+    remarks: str = Field(default='', max_length=4000)
+    conclusion: str = Field(min_length=1, max_length=4000)
+
+
+@app.post('/to/api/documents/{doc_id}/confirm')
+def confirm(doc_id: int, data: Confirmation, u=Depends(user)):
+    require(u, 'mechanic')
+    values = {name: data.values.get(name, '').strip() for name in FIELDS}
+    for name in ('reg_number', 'brand', 'model', 'category', 'owner'):
+        if not values[name] or len(values[name]) > 200:
+            raise HTTPException(422, 'Заполните поле: ' + name)
+    values['reg_number'] = values['reg_number'].upper().replace(' ', '')
+    if not re.fullmatch(r'[АВЕКМНОРСТУХ]\d{3}[АВЕКМНОРСТУХ]{2}\d{2,3}', values['reg_number']):
+        raise HTTPException(422, 'Госномер: например А123ВС72, кириллицей')
+    if values['vin'] and not re.fullmatch(r'[A-HJ-NPR-Z0-9]{17}', values['vin']):
+        raise HTTPException(422, 'VIN должен содержать 17 латинских букв и цифр')
+    if not re.fullmatch(r'[ABCDE]/M[123]', values['category']):
+        raise HTTPException(422, 'Категория: например D/M3')
+    if values['year'] and (not values['year'].isdigit() or not 1900 <= int(values['year']) <= datetime.now().year+1):
+        raise HTTPException(422, 'Проверьте год выпуска')
+    try:
+        datetime.fromisoformat(data.datetime)
+    except ValueError:
+        raise HTTPException(422, 'Некорректная дата осмотра')
+    if data.result not in ('passed', 'failed'):
+        raise HTTPException(422, 'Выберите результат осмотра')
+    digest = hashlib.sha256(json.dumps(data.model_dump(), sort_keys=True).encode()).hexdigest()
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        doc = document(c, doc_id, u)
+        allowed_categories = json.loads(c.execute("SELECT values_json FROM dictionaries WHERE name='categories'").fetchone()[0])
+        if values['category'] not in allowed_categories:
+            raise HTTPException(422, 'Категория отсутствует в справочнике. Обратитесь к ответственному сотруднику')
+        existing = c.execute('SELECT * FROM inspections WHERE request_key=?', (data.request_key,)).fetchone()
+        if existing:
+            if existing['document_id'] != doc_id or existing['request_hash'] != digest or existing['mechanic_id'] != u['id']:
+                raise HTTPException(409, 'Ключ запроса уже использован для других данных')
+            return {'id': existing['id'], 'duplicate': True}
+        if c.execute('SELECT 1 FROM inspections WHERE document_id=?', (doc_id,)).fetchone():
+            raise HTTPException(409, 'Этот документ уже подтверждён')
+        if c.execute("SELECT 1 FROM recognition_jobs WHERE document_id=? AND status IN ('queued','processing')", (doc_id,)).fetchone():
+            raise HTTPException(409, 'Дождитесь завершения распознавания')
+        before = c.execute('SELECT * FROM vehicles WHERE reg_number=?', (values['reg_number'],)).fetchone()
+        if before and before['vin'] and values['vin'] and before['vin'] != values['vin']:
+            raise HTTPException(409, 'У автомобиля с этим госномером другой VIN')
+        c.execute('INSERT INTO vehicles(vin,reg_number,brand,model,category,owner,year,body_number,chassis_number) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(reg_number) DO UPDATE SET vin=excluded.vin,brand=excluded.brand,model=excluded.model,category=excluded.category,owner=excluded.owner,year=excluded.year,body_number=excluded.body_number,chassis_number=excluded.chassis_number', tuple(values[k] or None for k in FIELDS))
+        vehicle_id = c.execute('SELECT id FROM vehicles WHERE reg_number=?', (values['reg_number'],)).fetchone()['id']
+        c.execute('UPDATE documents SET vehicle_id=? WHERE id=?', (vehicle_id, doc_id))
+        inspection_id = c.execute('INSERT INTO inspections(vehicle_id,document_id,mechanic_id,datetime,mileage,result,remarks,conclusion,request_key,request_hash) VALUES(?,?,?,?,?,?,?,?,?,?)', (vehicle_id, doc_id, u['id'], data.datetime, data.mileage, data.result, data.remarks, data.conclusion, data.request_key, digest)).lastrowid
+        job = c.execute('SELECT id FROM recognition_jobs WHERE document_id=? ORDER BY id DESC LIMIT 1', (doc_id,)).fetchone()
+        if job:
+            for name, value in values.items():
+                if not c.execute('SELECT 1 FROM recognized_fields WHERE job_id=? AND name=?', (job['id'], name)).fetchone():
+                    c.execute('INSERT INTO recognized_fields(job_id,name,original_value) VALUES(?,?,NULL)', (job['id'], name))
+                c.execute('UPDATE recognized_fields SET verified_value=?,status=\'verified\',verified_by=?,verified_at=CURRENT_TIMESTAMP WHERE job_id=? AND name=?', (value, u['id'], job['id'], name))
+        audit(c, u['id'], 'vehicles', vehicle_id, 'upsert', dict(before) if before else None, values)
+        audit(c, u['id'], 'inspections', inspection_id, 'confirm', after=data.model_dump())
+    return {'id': inspection_id, 'duplicate': False}
+
+
+@app.get('/to/api/vehicles')
+def vehicles(q: str = '', u=Depends(user)):
+    with db() as c:
+        return [dict(r) for r in c.execute('SELECT * FROM vehicles WHERE reg_number LIKE ? OR vin LIKE ? OR owner LIKE ? ORDER BY id DESC LIMIT 200', ('%'+q+'%',)*3)]
+
+
+@app.get('/to/api/inspections')
+def inspections(q: str = '', u=Depends(user)):
+    with db() as c:
+        return [dict(r) for r in c.execute('SELECT i.*,v.reg_number,v.brand,v.model,v.owner,u.username mechanic FROM inspections i JOIN vehicles v ON v.id=i.vehicle_id JOIN users u ON u.id=i.mechanic_id WHERE v.reg_number LIKE ? OR v.owner LIKE ? ORDER BY i.datetime DESC LIMIT 200', ('%'+q+'%',)*2)]
+
+
+class UserInput(BaseModel):
+    username: str = Field(min_length=3, max_length=100)
+    password: str = Field(min_length=12, max_length=200)
+    roles: list[str]
+
+
+@app.get('/to/api/users')
+def users(u=Depends(user)):
+    require(u, 'manager')
+    with db() as c:
+        return [dict(r) for r in c.execute('SELECT id,username,roles,active FROM users')]
+
+
+@app.post('/to/api/users')
+def create_user(data: UserInput, u=Depends(user)):
+    require(u, 'manager')
+    if not data.roles or not set(data.roles) <= {'manager', 'mechanic'}:
+        raise HTTPException(422, 'Выберите допустимые роли')
+    with db() as c:
+        if c.execute('SELECT 1 FROM users WHERE username=?', (data.username,)).fetchone():
+            raise HTTPException(409, 'Логин занят')
+        identity = c.execute('INSERT INTO users(username,password_hash,roles) VALUES(?,?,?)', (data.username, password_hash(data.password), ','.join(data.roles))).lastrowid
+        audit(c, u['id'], 'users', identity, 'create', after={'username': data.username, 'roles': data.roles})
+    return {'id': identity}
+
+
+class UserUpdate(BaseModel):
+    roles: list[str]
+    active: bool
+    password: str | None = Field(default=None, min_length=12, max_length=200)
+
+
+@app.put('/to/api/users/{identity}')
+def update_user(identity: int, data: UserUpdate, u=Depends(user)):
+    require(u, 'manager')
+    if identity == u['id'] or not data.roles or not set(data.roles) <= {'manager', 'mechanic'}:
+        raise HTTPException(422, 'Свою учётную запись здесь менять нельзя; проверьте роли')
+    with db() as c:
+        if not c.execute('SELECT 1 FROM users WHERE id=?', (identity,)).fetchone():
+            raise HTTPException(404)
+        c.execute('UPDATE users SET roles=?,active=? WHERE id=?', (','.join(data.roles), data.active, identity))
+        if data.password:
+            c.execute('UPDATE users SET password_hash=? WHERE id=?', (password_hash(data.password), identity))
+        c.execute('DELETE FROM sessions WHERE user_id=?', (identity,))
+        audit(c, u['id'], 'users', identity, 'update_permissions', after={'roles': data.roles, 'active': data.active})
+    return {'ok': True}
+
+
+@app.get('/to/api/status')
+def status(u=Depends(user)):
+    require(u, 'manager')
+    with db() as c:
+        return {'jobs': [dict(r) for r in c.execute('SELECT status,count(*) count FROM recognition_jobs GROUP BY status')], 'models': [dict(r) for r in c.execute('SELECT * FROM model_versions')], 'audit': [dict(r) for r in c.execute('SELECT * FROM audit_log ORDER BY id DESC LIMIT 100')]}
+
+
+@app.get('/to/api/dictionaries')
+def dictionaries(u=Depends(user)):
+    with db() as c:
+        return {r['name']: json.loads(r['values_json']) for r in c.execute('SELECT * FROM dictionaries')}
+
+
+@app.put('/to/api/dictionaries/categories')
+def categories(values: list[str], u=Depends(user)):
+    require(u, 'manager')
+    if not values or any(not re.fullmatch(r'[ABCDE]/M[123]', v) for v in values):
+        raise HTTPException(422, 'Некорректные категории')
+    with db() as c:
+        c.execute('UPDATE dictionaries SET values_json=? WHERE name=\'categories\'', (json.dumps(values),))
+        audit(c, u['id'], 'dictionaries', 1, 'update', after=values)
+    return {'ok': True}
+
+
+app.mount('/to', StaticFiles(directory=Path(__file__).parent/'web', html=True), name='workspace')

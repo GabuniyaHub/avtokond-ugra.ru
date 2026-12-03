@@ -1,0 +1,16 @@
+[Unit]
+Description=Autokond TO sequential OCR worker
+After=autokond-to.service
+[Service]
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/avtokond-ugra.ru
+EnvironmentFile=/etc/autokond-to.env
+Environment=OMP_THREAD_LIMIT=2
+ExecStart=/var/www/avtokond-ugra.ru/.venv-to/bin/python -m autokond_to.ocr
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target

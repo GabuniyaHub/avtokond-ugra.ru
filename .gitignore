@@ -19,3 +19,7 @@ src/database/database.sqlite
 
 
 /prisma/migrations/
+.venv-to/
+private/
+__pycache__/
+.pytest_cache/

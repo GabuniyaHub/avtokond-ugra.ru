@@ -1,0 +1,15 @@
+[Unit]
+Description=Autokond TO API
+After=network.target
+[Service]
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/avtokond-ugra.ru
+EnvironmentFile=/etc/autokond-to.env
+ExecStart=/var/www/avtokond-ugra.ru/.venv-to/bin/uvicorn autokond_to.app:app --host 127.0.0.1 --port 4081 --no-proxy-headers
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
