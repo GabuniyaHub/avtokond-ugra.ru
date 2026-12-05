@@ -68,6 +68,27 @@ def test_field_extraction_does_not_invent():
     assert fields['owner'] == ''
 
 
+def test_legacy_database_is_visible_and_unchanged(tmp_path, monkeypatch):
+    import sqlite3
+    import hashlib
+    path = tmp_path / 'old.sqlite'
+    with sqlite3.connect(path) as old:
+        old.execute('CREATE TABLE buses(id INTEGER PRIMARY KEY,model TEXT,category TEXT,datetime TEXT,owner TEXT,reg_number TEXT)')
+        old.execute('INSERT INTO buses VALUES(1,?,?,?,?,?)', ('ПАЗ 32054','D/M3','2026-11-25T08:00','ООО «АВТОКОНД»','В309МУ186'))
+    checksum = hashlib.sha256(path.read_bytes()).digest()
+    monkeypatch.setenv('TO_LEGACY_DB', str(path))
+    with TestClient(app) as c:
+        authenticate(c)
+        v = c.get('/to/api/vehicles', params={'q':'в309'}).json()
+        assert len(v) == 1 and v[0]['model'] == 'ПАЗ 32054'
+        assert v[0]['source'] == 'legacy' and v[0]['vin'] is None
+        i = c.get('/to/api/inspections', params={'q':'автоконд'}).json()
+        assert len(i) == 1 and i[0]['datetime'] == '2026-11-25T08:00'
+        assert i[0]['result'] is None and i[0]['document_id'] is None
+        assert c.get('/to/api/inspections', params={'q':'нет такого'}).json() == []
+    assert hashlib.sha256(path.read_bytes()).digest() == checksum
+
+
 def test_worker_missing_engine(monkeypatch):
     monkeypatch.setattr('autokond_to.ocr.shutil.which', lambda _: None)
     with TestClient(app) as c:

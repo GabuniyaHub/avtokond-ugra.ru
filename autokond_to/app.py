@@ -17,6 +17,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from .db import DATA, audit, db, initialize, password_hash
 from .ocr import FIELDS
+from . import legacy
 
 
 @asynccontextmanager
@@ -239,13 +240,16 @@ def confirm(doc_id: int, data: Confirmation, u=Depends(user)):
 @app.get('/to/api/vehicles')
 def vehicles(q: str = '', u=Depends(user)):
     with db() as c:
-        return [dict(r) for r in c.execute('SELECT * FROM vehicles WHERE reg_number LIKE ? OR vin LIKE ? OR owner LIKE ? ORDER BY id DESC LIMIT 200', ('%'+q+'%',)*3)]
+        current = [dict(r, source='current') for r in c.execute('SELECT * FROM vehicles WHERE reg_number LIKE ? OR vin LIKE ? OR owner LIKE ? ORDER BY id DESC LIMIT 200', ('%'+q+'%',)*3)]
+    numbers = {v['reg_number'].replace(' ', '').upper() for v in current}
+    return (current + [v for v in legacy.vehicles(q) if v['reg_number'].replace(' ', '').upper() not in numbers])[:200]
 
 
 @app.get('/to/api/inspections')
 def inspections(q: str = '', u=Depends(user)):
     with db() as c:
-        return [dict(r) for r in c.execute('SELECT i.*,v.reg_number,v.brand,v.model,v.owner,u.username mechanic FROM inspections i JOIN vehicles v ON v.id=i.vehicle_id JOIN users u ON u.id=i.mechanic_id WHERE v.reg_number LIKE ? OR v.owner LIKE ? ORDER BY i.datetime DESC LIMIT 200', ('%'+q+'%',)*2)]
+        current = [dict(r, source='current') for r in c.execute('SELECT i.*,v.reg_number,v.brand,v.model,v.owner,u.username mechanic FROM inspections i JOIN vehicles v ON v.id=i.vehicle_id JOIN users u ON u.id=i.mechanic_id WHERE v.reg_number LIKE ? OR v.owner LIKE ? ORDER BY i.datetime DESC LIMIT 200', ('%'+q+'%',)*2)]
+    return sorted(current + legacy.inspections(q), key=lambda r: r['datetime'], reverse=True)[:200]
 
 
 class UserInput(BaseModel):
