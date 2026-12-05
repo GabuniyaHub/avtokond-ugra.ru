@@ -58,7 +58,7 @@ class Login(BaseModel):
     password: str = Field(max_length=200)
 
 
-@app.post('/to/api/login')
+@app.post('/api/login')
 def login(data: Login, response: Response, request: Request):
     # Счётчик хранится в SQLite и переживает перезапуск API.
     key = request.client.host if request.client else 'unknown'
@@ -75,24 +75,24 @@ def login(data: Login, response: Response, request: Request):
         token = secrets.token_urlsafe(32)
         c.execute('INSERT INTO sessions VALUES(?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), u['id'], time.time()+28800))
         audit(c, u['id'], 'users', u['id'], 'login')
-    response.set_cookie('to_session', token, httponly=True, secure=os.environ.get('TO_COOKIE_SECURE') == '1', samesite='strict', max_age=28800, path='/to')
+    response.set_cookie('to_session', token, httponly=True, secure=os.environ.get('TO_COOKIE_SECURE') == '1', samesite='strict', max_age=28800, path='/')
     return {'ok': True}
 
 
-@app.get('/to/api/me')
+@app.get('/api/me')
 def me(request: Request, u=Depends(user)):
     return {'id': u['id'], 'username': u['username'], 'roles': u['roles'].split(','), 'csrf': hashlib.sha256((request.cookies['to_session']+':csrf').encode()).hexdigest()}
 
 
-@app.post('/to/api/logout')
+@app.post('/api/logout')
 def logout(request: Request, response: Response, u=Depends(user)):
     with db() as c:
         c.execute('DELETE FROM sessions WHERE token_hash=?', (hashlib.sha256(request.cookies['to_session'].encode()).hexdigest(),))
-    response.delete_cookie('to_session', path='/to')
+    response.delete_cookie('to_session', path='/')
     return {'ok': True}
 
 
-@app.post('/to/api/documents')
+@app.post('/api/documents')
 async def upload(file: UploadFile = File(...), u=Depends(user)):
     require(u, 'mechanic')
     content = await file.read(10*1024*1024+1)
@@ -132,13 +132,13 @@ async def upload(file: UploadFile = File(...), u=Depends(user)):
     return {'id': doc_id, 'job_id': job_id, 'duplicate': False}
 
 
-@app.get('/to/api/documents')
+@app.get('/api/documents')
 def documents(u=Depends(user)):
     with db() as c:
         return [dict(row) for row in c.execute('SELECT d.id,d.created_at,j.status,j.error FROM documents d LEFT JOIN recognition_jobs j ON j.id=(SELECT MAX(id) FROM recognition_jobs WHERE document_id=d.id) WHERE d.uploaded_by=? OR ? ORDER BY d.id DESC LIMIT 200', (u['id'], int('manager' in u['roles'].split(','))))]
 
 
-@app.get('/to/api/documents/{doc_id}/original')
+@app.get('/api/documents/{doc_id}/original')
 def original(doc_id: int, u=Depends(user)):
     with db() as c:
         doc = document(c, doc_id, u)
@@ -146,7 +146,7 @@ def original(doc_id: int, u=Depends(user)):
     return FileResponse(DATA/doc['path'], media_type=doc['media_type'], headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
 
-@app.get('/to/api/documents/{doc_id}/recognition')
+@app.get('/api/documents/{doc_id}/recognition')
 def recognition(doc_id: int, u=Depends(user)):
     with db() as c:
         document(c, doc_id, u)
@@ -156,7 +156,7 @@ def recognition(doc_id: int, u=Depends(user)):
     return {'job': dict(job) if job else None, 'fields': fields, 'inspection_id': inspection['id'] if inspection else None}
 
 
-@app.post('/to/api/documents/{doc_id}/retry')
+@app.post('/api/documents/{doc_id}/retry')
 def retry(doc_id: int, u=Depends(user)):
     require(u, 'mechanic')
     with db() as c:
@@ -181,7 +181,7 @@ class Confirmation(BaseModel):
     conclusion: str = Field(min_length=1, max_length=4000)
 
 
-@app.post('/to/api/documents/{doc_id}/confirm')
+@app.post('/api/documents/{doc_id}/confirm')
 def confirm(doc_id: int, data: Confirmation, u=Depends(user)):
     require(u, 'mechanic')
     values = {name: data.values.get(name, '').strip() for name in FIELDS}
@@ -237,7 +237,7 @@ def confirm(doc_id: int, data: Confirmation, u=Depends(user)):
     return {'id': inspection_id, 'duplicate': False}
 
 
-@app.get('/to/api/vehicles')
+@app.get('/api/vehicles')
 def vehicles(q: str = '', u=Depends(user)):
     with db() as c:
         current = [dict(r, source='current') for r in c.execute('SELECT * FROM vehicles WHERE reg_number LIKE ? OR vin LIKE ? OR owner LIKE ? ORDER BY id DESC LIMIT 200', ('%'+q+'%',)*3)]
@@ -245,7 +245,7 @@ def vehicles(q: str = '', u=Depends(user)):
     return (current + [v for v in legacy.vehicles(q) if v['reg_number'].replace(' ', '').upper() not in numbers])[:200]
 
 
-@app.get('/to/api/inspections')
+@app.get('/api/inspections')
 def inspections(q: str = '', u=Depends(user)):
     with db() as c:
         current = [dict(r, source='current') for r in c.execute('SELECT i.*,v.reg_number,v.brand,v.model,v.owner,u.username mechanic FROM inspections i JOIN vehicles v ON v.id=i.vehicle_id JOIN users u ON u.id=i.mechanic_id WHERE v.reg_number LIKE ? OR v.owner LIKE ? ORDER BY i.datetime DESC LIMIT 200', ('%'+q+'%',)*2)]
@@ -258,14 +258,14 @@ class UserInput(BaseModel):
     roles: list[str]
 
 
-@app.get('/to/api/users')
+@app.get('/api/users')
 def users(u=Depends(user)):
     require(u, 'manager')
     with db() as c:
         return [dict(r) for r in c.execute('SELECT id,username,roles,active FROM users')]
 
 
-@app.post('/to/api/users')
+@app.post('/api/users')
 def create_user(data: UserInput, u=Depends(user)):
     require(u, 'manager')
     if not data.roles or not set(data.roles) <= {'manager', 'mechanic'}:
@@ -284,7 +284,7 @@ class UserUpdate(BaseModel):
     password: str | None = Field(default=None, min_length=12, max_length=200)
 
 
-@app.put('/to/api/users/{identity}')
+@app.put('/api/users/{identity}')
 def update_user(identity: int, data: UserUpdate, u=Depends(user)):
     require(u, 'manager')
     if identity == u['id'] or not data.roles or not set(data.roles) <= {'manager', 'mechanic'}:
@@ -300,20 +300,20 @@ def update_user(identity: int, data: UserUpdate, u=Depends(user)):
     return {'ok': True}
 
 
-@app.get('/to/api/status')
+@app.get('/api/status')
 def status(u=Depends(user)):
     require(u, 'manager')
     with db() as c:
         return {'jobs': [dict(r) for r in c.execute('SELECT status,count(*) count FROM recognition_jobs GROUP BY status')], 'models': [dict(r) for r in c.execute('SELECT * FROM model_versions')], 'audit': [dict(r) for r in c.execute('SELECT * FROM audit_log ORDER BY id DESC LIMIT 100')]}
 
 
-@app.get('/to/api/dictionaries')
+@app.get('/api/dictionaries')
 def dictionaries(u=Depends(user)):
     with db() as c:
         return {r['name']: json.loads(r['values_json']) for r in c.execute('SELECT * FROM dictionaries')}
 
 
-@app.put('/to/api/dictionaries/categories')
+@app.put('/api/dictionaries/categories')
 def categories(values: list[str], u=Depends(user)):
     require(u, 'manager')
     if not values or any(not re.fullmatch(r'[ABCDE]/M[123]', v) for v in values):
@@ -324,4 +324,4 @@ def categories(values: list[str], u=Depends(user)):
     return {'ok': True}
 
 
-app.mount('/to', StaticFiles(directory=Path(__file__).parent/'web', html=True), name='workspace')
+app.mount('/', StaticFiles(directory=Path(__file__).parent/'web', html=True), name='workspace')

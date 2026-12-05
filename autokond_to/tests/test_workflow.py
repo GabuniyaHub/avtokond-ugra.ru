@@ -14,48 +14,48 @@ from autokond_to.ocr import extract, run_one
 
 
 def authenticate(client, username='manager', password='test-password-12345'):
-    assert client.post('/to/api/login', json={'username': username, 'password': password}).status_code == 200
-    client.headers['x-csrf-token'] = client.get('/to/api/me').json()['csrf']
+    assert client.post('/api/login', json={'username': username, 'password': password}).status_code == 200
+    client.headers['x-csrf-token'] = client.get('/api/me').json()['csrf']
 
 
 def upload(client):
     stream = io.BytesIO()
     Image.new('RGB', (40, 40), 'white').save(stream, format='PNG')
-    return client.post('/to/api/documents', files={'file': ('test.png', stream.getvalue(), 'image/png')})
+    return client.post('/api/documents', files={'file': ('test.png', stream.getvalue(), 'image/png')})
 
 
 def test_full_workflow_and_permissions():
     with TestClient(app) as c:
-        assert c.get('/to/api/documents').status_code == 401
+        assert c.get('/api/documents').status_code == 401
         authenticate(c)
         csrf = c.headers.pop('x-csrf-token')
         assert upload(c).status_code == 403
         c.headers['x-csrf-token'] = csrf
-        assert c.post('/to/api/documents', files={'file': ('bad.png', b'not-image', 'image/png')}).status_code == 400
+        assert c.post('/api/documents', files={'file': ('bad.png', b'not-image', 'image/png')}).status_code == 400
         result = upload(c)
         assert result.status_code == 200, result.text
         identity = result.json()['id']
         assert upload(c).json() == {'id': identity, 'duplicate': True}
-        assert c.get(f'/to/api/documents/{identity}/original').status_code == 200
+        assert c.get(f'/api/documents/{identity}/original').status_code == 200
         # Эмуляция сбоя OCR; ручное подтверждение должно оставаться работоспособным.
         with db() as connection:
             connection.execute("UPDATE recognition_jobs SET status='failed',error='test' WHERE document_id=?", (identity,))
         data = {'request_key': 'test-confirm-key-123456', 'values': {'brand': 'ГАЗ', 'model': '322132', 'category': 'B/M2', 'reg_number': 'А709УР86', 'owner': 'МКУ Служба'}, 'datetime': '2026-12-03T09:00', 'mileage': 100000, 'result': 'passed', 'remarks': '', 'conclusion': 'Проверено механиком'}
-        r = c.post(f'/to/api/documents/{identity}/confirm', json=data)
+        r = c.post(f'/api/documents/{identity}/confirm', json=data)
         assert r.status_code == 200, r.text
-        assert c.post(f'/to/api/documents/{identity}/confirm', json=data).json()['duplicate'] is True
+        assert c.post(f'/api/documents/{identity}/confirm', json=data).json()['duplicate'] is True
         data['mileage'] = 99999
-        assert c.post(f'/to/api/documents/{identity}/confirm', json=data).status_code == 409
-        assert len(c.get('/to/api/inspections').json()) == 1
-        assert c.get('/to/api/vehicles?q=А709УР86').json()[0]['model'] == '322132'
-        assert c.post('/to/api/users', json={'username': 'office', 'password': 'office-password-1234', 'roles': ['manager']}).status_code == 200
-        assert c.post('/to/api/users', json={'username': 'mechanic', 'password': 'mechanic-pass-12345', 'roles': ['mechanic']}).status_code == 200
+        assert c.post(f'/api/documents/{identity}/confirm', json=data).status_code == 409
+        assert len(c.get('/api/inspections').json()) == 1
+        assert c.get('/api/vehicles?q=А709УР86').json()[0]['model'] == '322132'
+        assert c.post('/api/users', json={'username': 'office', 'password': 'office-password-1234', 'roles': ['manager']}).status_code == 200
+        assert c.post('/api/users', json={'username': 'mechanic', 'password': 'mechanic-pass-12345', 'roles': ['mechanic']}).status_code == 200
         authenticate(c, 'office', 'office-password-1234')
         assert upload(c).status_code == 403
-        assert c.post(f'/to/api/documents/{identity}/confirm', json=data).status_code == 403
+        assert c.post(f'/api/documents/{identity}/confirm', json=data).status_code == 403
         authenticate(c, 'mechanic', 'mechanic-pass-12345')
-        assert c.get('/to/api/users').status_code == 403
-        assert c.get(f'/to/api/documents/{identity}/original').status_code == 404
+        assert c.get('/api/users').status_code == 403
+        assert c.get(f'/api/documents/{identity}/original').status_code == 404
 
 
 def test_field_extraction_does_not_invent():
@@ -79,13 +79,13 @@ def test_legacy_database_is_visible_and_unchanged(tmp_path, monkeypatch):
     monkeypatch.setenv('TO_LEGACY_DB', str(path))
     with TestClient(app) as c:
         authenticate(c)
-        v = c.get('/to/api/vehicles', params={'q':'в309'}).json()
+        v = c.get('/api/vehicles', params={'q':'в309'}).json()
         assert len(v) == 1 and v[0]['model'] == 'ПАЗ 32054'
         assert v[0]['source'] == 'legacy' and v[0]['vin'] is None
-        i = c.get('/to/api/inspections', params={'q':'автоконд'}).json()
+        i = c.get('/api/inspections', params={'q':'автоконд'}).json()
         assert len(i) == 1 and i[0]['datetime'] == '2026-11-25T08:00'
         assert i[0]['result'] is None and i[0]['document_id'] is None
-        assert c.get('/to/api/inspections', params={'q':'нет такого'}).json() == []
+        assert c.get('/api/inspections', params={'q':'нет такого'}).json() == []
     assert hashlib.sha256(path.read_bytes()).digest() == checksum
 
 
@@ -118,9 +118,9 @@ def test_real_ocr_and_backup(tmp_path):
     picture.save(stream, format='PNG')
     with TestClient(app) as c:
         authenticate(c)
-        doc_id = c.post('/to/api/documents', files={'file': ('synthetic.png', stream.getvalue(), 'image/png')}).json()['id']
+        doc_id = c.post('/api/documents', files={'file': ('synthetic.png', stream.getvalue(), 'image/png')}).json()['id']
         assert run_one()
-        result = c.get(f'/to/api/documents/{doc_id}/recognition').json()
+        result = c.get(f'/api/documents/{doc_id}/recognition').json()
         assert result['job']['status'] == 'completed', result
         values = {r['name']: r['original_value'] for r in result['fields']}
         assert values['vin'] == 'X96322132B0703581', result['job']['raw_text']

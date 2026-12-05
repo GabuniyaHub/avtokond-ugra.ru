@@ -9,7 +9,7 @@ async function api(url, options = {}) {
   const headers = new Headers(options.headers);
   if (profile) headers.set("x-csrf-token", profile.csrf);
   if (options.body && !(options.body instanceof FormData)) headers.set("content-type", "application/json");
-  const response = await fetch("/to/api" + url, { ...options, headers });
+  const response = await fetch("/api" + url, { ...options, headers });
   const data = await response.json();
   if (!response.ok) throw Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail));
   return data;
@@ -59,7 +59,7 @@ async function open(id) {
   requestKey = crypto.randomUUID();
   tab("review");
   $("doc-number").textContent = String(id);
-  $("original").src = `/to/api/documents/${id}/original`;
+  $("original").src = `/api/documents/${id}/original`;
   $("confirm-form").querySelectorAll("input,textarea,select").forEach((e) => e.disabled = false);
   $("confirm-form").reset();
   $("fields").replaceChildren();
