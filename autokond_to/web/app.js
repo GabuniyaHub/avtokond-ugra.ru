@@ -258,8 +258,7 @@ $("search-form").onsubmit = (e) => {
   safe(() => history(String(new FormData(e.target).get("q") || "")));
 };
 async function admin() {
-  const [users, status, dictionary] = await Promise.all([api("/users"), api("/status"), api("/dictionaries")]);
-  $("status").textContent = JSON.stringify(status, null, 2);
+  const [users, dictionary] = await Promise.all([api("/users"), api("/dictionaries")]);
   $("dictionary-form").elements.namedItem("categories").value = dictionary.categories.join(", ");
   $("user-list").replaceChildren(...users.map((u) => {
     const r = row(`${u.username} \xB7 ${u.roles} \xB7 ${u.active ? "\u0410\u043A\u0442\u0438\u0432\u0435\u043D" : "\u041E\u0442\u043A\u043B\u044E\u0447\u0451\u043D"}`);
@@ -295,7 +294,6 @@ $("dictionary-form").onsubmit = (e) => {
     notice("\u0421\u043F\u0440\u0430\u0432\u043E\u0447\u043D\u0438\u043A \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D");
   });
 };
-$("status-refresh").onclick = () => safe(admin);
 document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => safe(async () => {
   tab(b.dataset.tab);
   if (b.dataset.tab === "history") await history();
