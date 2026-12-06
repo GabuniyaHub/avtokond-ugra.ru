@@ -190,10 +190,68 @@ $("confirm-form").onsubmit = (e) => {
 };
 async function history(q = "") {
   const [vehicles, inspections] = await Promise.all([api("/vehicles?q=" + encodeURIComponent(q)), api("/inspections?q=" + encodeURIComponent(q))]);
-  $("vehicle-list").replaceChildren(...vehicles.map((v) => row(`${v.reg_number} \xB7 ${[v.brand, v.model].filter(Boolean).join(" ")} \xB7 ${v.category} \xB7 ${v.owner} \xB7 VIN ${v.vin || "\u043D\u0435 \u0443\u043A\u0430\u0437\u0430\u043D"}${v.source === "legacy" ? " \xB7 \u0418\u0437 \u043F\u0440\u0435\u0436\u043D\u0435\u0433\u043E \u0440\u0435\u0435\u0441\u0442\u0440\u0430" : ""}`)));
-  $("inspection-list").replaceChildren(...inspections.map((i) => i.source === "legacy" ? row(`${i.datetime.replace("T", " ")} \xB7 ${i.reg_number} \xB7 ${i.model} \xB7 ${i.category} \xB7 ${i.owner} \xB7 \u0418\u0437 \u043F\u0440\u0435\u0436\u043D\u0435\u0433\u043E \u0440\u0435\u0435\u0441\u0442\u0440\u0430: \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u0438 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442 \u043D\u0435 \u0443\u043A\u0430\u0437\u0430\u043D\u044B`) : row(`\u2116 ${i.id} \xB7 ${i.datetime.replace("T", " ")} \xB7 ${i.reg_number} \xB7 ${i.mileage} \u043A\u043C \xB7 ${i.result === "passed" ? "\u0421\u043E\u043E\u0442\u0432\u0435\u0442\u0441\u0442\u0432\u0443\u0435\u0442" : "\u041D\u0435 \u0441\u043E\u043E\u0442\u0432\u0435\u0442\u0441\u0442\u0432\u0443\u0435\u0442"} \xB7 ${i.conclusion} \xB7 \u041C\u0435\u0445\u0430\u043D\u0438\u043A: ${i.mechanic}`, "\u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442", () => safe(() => open(i.document_id)))));
-  if (!vehicles.length) $("vehicle-list").append(row("\u0422\u0440\u0430\u043D\u0441\u043F\u043E\u0440\u0442 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D"));
-  if (!inspections.length) $("inspection-list").append(row("\u0417\u0430\u043F\u0438\u0441\u0438 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u044B"));
+  const name = (v) => [v.brand, v.model].filter(Boolean).join(" ");
+  const badge = (text, kind = "") => {
+    const el = document.createElement("span");
+    el.className = "badge " + kind;
+    el.textContent = text;
+    return el;
+  };
+  registryTable("vehicle-list", ["\u0413\u043E\u0441\u043D\u043E\u043C\u0435\u0440", "\u041C\u0430\u0440\u043A\u0430 \u0438 \u043C\u043E\u0434\u0435\u043B\u044C", "\u041A\u0430\u0442\u0435\u0433\u043E\u0440\u0438\u044F", "\u0421\u043E\u0431\u0441\u0442\u0432\u0435\u043D\u043D\u0438\u043A", "VIN"], vehicles.map((v) => [v.reg_number, name(v), badge(v.category), v.owner, v.vin || "\u041D\u0435 \u0443\u043A\u0430\u0437\u0430\u043D"]));
+  registryTable("inspection-list", ["\u0414\u0430\u0442\u0430 \u0438 \u0432\u0440\u0435\u043C\u044F", "\u0422\u0440\u0430\u043D\u0441\u043F\u043E\u0440\u0442", "\u0421\u043E\u0431\u0441\u0442\u0432\u0435\u043D\u043D\u0438\u043A", "\u0420\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442", "\u041F\u0440\u043E\u0431\u0435\u0433", "\u0417\u0430\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435", "\u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442"], inspections.map((i) => {
+    const date = String(i.datetime).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
+    const transport = document.createElement("div");
+    const plate = document.createElement("strong");
+    plate.textContent = i.reg_number;
+    const model = document.createElement("small");
+    model.textContent = name(i);
+    transport.append(plate, model);
+    const action = document.createElement("button");
+    action.textContent = "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u2192";
+    action.onclick = () => safe(() => open(i.document_id));
+    return [
+      date ? `${date[3]}.${date[2]}.${date[1]}, ${date[4]}` : i.datetime,
+      transport,
+      i.owner,
+      i.source === "legacy" ? badge("\u041D\u0435 \u0443\u043A\u0430\u0437\u0430\u043D") : badge(i.result === "passed" ? "\u0421\u043E\u043E\u0442\u0432\u0435\u0442\u0441\u0442\u0432\u0443\u0435\u0442" : "\u041D\u0435 \u0441\u043E\u043E\u0442\u0432\u0435\u0442\u0441\u0442\u0432\u0443\u0435\u0442", i.result === "passed" ? "confirmed" : "failed"),
+      i.mileage == null ? "\u2014" : Number(i.mileage).toLocaleString("ru-RU") + " \u043A\u043C",
+      i.conclusion || "\u2014",
+      i.document_id ? action : "\u041D\u0435 \u043F\u0440\u0438\u043A\u0440\u0435\u043F\u043B\u0451\u043D"
+    ];
+  }));
+}
+function registryTable(id, headers, rows) {
+  const box = $(id);
+  box.replaceChildren();
+  if (!rows.length) {
+    box.append(row("\u0417\u0430\u043F\u0438\u0441\u0438 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u044B"));
+    return;
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "table-card registry-table";
+  const scroll = document.createElement("div");
+  scroll.className = "table-scroll";
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  headers.forEach((title) => {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = title;
+    head.append(th);
+  });
+  const body = table.createTBody();
+  rows.forEach((values) => {
+    const tr = body.insertRow();
+    values.forEach((value, index) => {
+      const td = tr.insertCell();
+      td.dataset.label = headers[index];
+      if (value instanceof HTMLElement) td.append(value);
+      else td.textContent = value;
+    });
+  });
+  scroll.append(table);
+  wrap.append(scroll);
+  box.append(wrap);
 }
 $("search-form").onsubmit = (e) => {
   e.preventDefault();

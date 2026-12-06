@@ -30,12 +30,21 @@ $('retry').onclick=()=>safe(async()=>{await api(`/documents/${currentDoc}/retry`
 $<HTMLFormElement>('confirm-form').onsubmit=e=>{e.preventDefault();safe(async()=>{const f=new FormData(e.target as HTMLFormElement);const values=Object.fromEntries(Object.keys(labels).map(k=>[k,String(f.get(k)||'')]));const body={request_key:requestKey,values,datetime:f.get('datetime'),mileage:Number(f.get('mileage')),result:f.get('result'),remarks:f.get('remarks'),conclusion:f.get('conclusion')};const result=await api(`/documents/${currentDoc}/confirm`,{method:'POST',body:JSON.stringify(body)});notice('Осмотр № '+result.id+' подтверждён и сохранён');await state();});};
 async function history(q=''){
  const [vehicles,inspections]=await Promise.all([api('/vehicles?q='+encodeURIComponent(q)),api('/inspections?q='+encodeURIComponent(q))]);
- $('vehicle-list').replaceChildren(...vehicles.map((v:any)=>row(`${v.reg_number} · ${[v.brand,v.model].filter(Boolean).join(' ')} · ${v.category} · ${v.owner} · VIN ${v.vin||'не указан'}${v.source==='legacy'?' · Из прежнего реестра':''}`)));
- $('inspection-list').replaceChildren(...inspections.map((i:any)=>i.source==='legacy'
-  ? row(`${i.datetime.replace('T',' ')} · ${i.reg_number} · ${i.model} · ${i.category} · ${i.owner} · Из прежнего реестра: результат и документ не указаны`)
-  : row(`№ ${i.id} · ${i.datetime.replace('T',' ')} · ${i.reg_number} · ${i.mileage} км · ${i.result==='passed'?'Соответствует':'Не соответствует'} · ${i.conclusion} · Механик: ${i.mechanic}`,'Документ',()=>safe(()=>open(i.document_id)))));
- if(!vehicles.length)$('vehicle-list').append(row('Транспорт не найден'));
- if(!inspections.length)$('inspection-list').append(row('Записи не найдены'));
+ const name=(v:any)=>[v.brand,v.model].filter(Boolean).join(' ');
+ const badge=(text:string,kind='')=>{const el=document.createElement('span');el.className='badge '+kind;el.textContent=text;return el;};
+ registryTable('vehicle-list',['Госномер','Марка и модель','Категория','Собственник','VIN'],vehicles.map((v:any)=>[v.reg_number,name(v),badge(v.category),v.owner,v.vin||'Не указан']));
+ registryTable('inspection-list',['Дата и время','Транспорт','Собственник','Результат','Пробег','Заключение','Документ'],inspections.map((i:any)=>{
+  const date=String(i.datetime).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
+  const transport=document.createElement('div');const plate=document.createElement('strong');plate.textContent=i.reg_number;const model=document.createElement('small');model.textContent=name(i);transport.append(plate,model);
+  const action=document.createElement('button');action.textContent='Открыть →';action.onclick=()=>safe(()=>open(i.document_id));
+  return [date?`${date[3]}.${date[2]}.${date[1]}, ${date[4]}`:i.datetime,transport,i.owner,
+   i.source==='legacy'?badge('Не указан'):badge(i.result==='passed'?'Соответствует':'Не соответствует',i.result==='passed'?'confirmed':'failed'),
+   i.mileage==null?'—':Number(i.mileage).toLocaleString('ru-RU')+' км',i.conclusion||'—',i.document_id?action:'Не прикреплён'];
+ }));
+}
+function registryTable(id:string,headers:string[],rows:(string|HTMLElement)[][]){
+ const box=$(id);box.replaceChildren();if(!rows.length){box.append(row('Записи не найдены'));return;}
+ const wrap=document.createElement('div');wrap.className='table-card registry-table';const scroll=document.createElement('div');scroll.className='table-scroll';const table=document.createElement('table');const head=table.createTHead().insertRow();headers.forEach(title=>{const th=document.createElement('th');th.scope='col';th.textContent=title;head.append(th);});const body=table.createTBody();rows.forEach(values=>{const tr=body.insertRow();values.forEach((value,index)=>{const td=tr.insertCell();td.dataset.label=headers[index];if(value instanceof HTMLElement)td.append(value);else td.textContent=value;});});scroll.append(table);wrap.append(scroll);box.append(wrap);
 }
 $<HTMLFormElement>('search-form').onsubmit=e=>{e.preventDefault();safe(()=>history(String(new FormData(e.target as HTMLFormElement).get('q')||'')));};
 async function admin(){const [users,status,dictionary]=await Promise.all([api('/users'),api('/status'),api('/dictionaries')]);$('status').textContent=JSON.stringify(status,null,2);($<HTMLFormElement>('dictionary-form').elements.namedItem('categories') as HTMLInputElement).value=dictionary.categories.join(', ');$('user-list').replaceChildren(...users.map((u:any)=>{const r=row(`${u.username} · ${u.roles} · ${u.active?'Активен':'Отключён'}`);if(u.id!==profile.id){for(const [text,change] of [['Включить / отключить',{active:!u.active}],['Только механик',{roles:['mechanic']}],['Только ответственный',{roles:['manager']}],['Обе роли',{roles:['mechanic','manager']}]] as [string,object][]){const b=document.createElement('button');b.textContent=text;b.onclick=()=>safe(async()=>{await api('/users/'+u.id,{method:'PUT',body:JSON.stringify({active:!!u.active,roles:u.roles.split(','),...change})});await admin();});r.append(b);}}return r;}));}
