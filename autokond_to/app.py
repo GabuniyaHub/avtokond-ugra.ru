@@ -135,7 +135,7 @@ async def upload(file: UploadFile = File(...), u=Depends(user)):
 @app.get('/api/documents')
 def documents(u=Depends(user)):
     with db() as c:
-        return [dict(row) for row in c.execute('SELECT d.id,d.created_at,j.status,j.error FROM documents d LEFT JOIN recognition_jobs j ON j.id=(SELECT MAX(id) FROM recognition_jobs WHERE document_id=d.id) WHERE d.uploaded_by=? OR ? ORDER BY d.id DESC LIMIT 200', (u['id'], int('manager' in u['roles'].split(','))))]
+        return [dict(row) for row in c.execute("SELECT d.id,d.created_at,CASE WHEN EXISTS(SELECT 1 FROM inspections i WHERE i.document_id=d.id) THEN 'confirmed' ELSE j.status END AS status,j.error FROM documents d LEFT JOIN recognition_jobs j ON j.id=(SELECT MAX(id) FROM recognition_jobs WHERE document_id=d.id) WHERE d.uploaded_by=? OR ? ORDER BY d.id DESC LIMIT 200", (u['id'], int('manager' in u['roles'].split(','))))]
 
 
 @app.get('/api/documents/{doc_id}/original')

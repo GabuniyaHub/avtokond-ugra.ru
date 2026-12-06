@@ -31,10 +31,58 @@ function row(text, button, action) {
 function tab(id) {
   if (poll) clearTimeout(poll);
   for (const n of ["documents", "review", "history", "admin"]) $(n).hidden = n !== id;
+  document.querySelectorAll("[data-tab]").forEach((b) => {
+    const active = b.dataset.tab === (id === "review" ? "documents" : id);
+    b.classList.toggle("active", active);
+    if (active) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  $("section-name").textContent = { documents: "\u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B", review: "\u041F\u0440\u043E\u0432\u0435\u0440\u043A\u0430 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u0430", history: "\u0422\u0440\u0430\u043D\u0441\u043F\u043E\u0440\u0442 \u0438 \u043E\u0441\u043C\u043E\u0442\u0440\u044B", admin: "\u0423\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435" }[id];
+}
+let documents = [], documentFilter = "all";
+function renderDocuments() {
+  const term = $("document-search").value.trim().toLowerCase();
+  const docs = documents.filter((d) => (documentFilter === "all" || (documentFilter === "busy" ? ["queued", "processing"].includes(d.status) : d.status === documentFilter)) && String(d.id).includes(term));
+  $("document-count").textContent = String(documents.length);
+  const box = $("document-list");
+  box.replaceChildren();
+  if (!docs.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = documents.length ? "\u041F\u043E \u0432\u0430\u0448\u0435\u043C\u0443 \u0437\u0430\u043F\u0440\u043E\u0441\u0443 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u044B" : "\u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B \u043F\u043E\u043A\u0430 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D\u044B. \u0414\u043E\u0431\u0430\u0432\u044C\u0442\u0435 \u043F\u0435\u0440\u0432\u044B\u0439 \u0444\u0430\u0439\u043B \u0432\u044B\u0448\u0435.";
+    box.append(empty);
+    return;
+  }
+  const wrapper = document.createElement("div");
+  wrapper.className = "table-scroll";
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const title of ["\u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442", "\u0417\u0430\u0433\u0440\u0443\u0436\u0435\u043D", "\u0421\u0442\u0430\u0442\u0443\u0441", "\u0414\u0435\u0439\u0441\u0442\u0432\u0438\u0435"]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = title;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const d of docs) {
+    const tr = body.insertRow();
+    tr.insertCell().textContent = "\u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442 \u2116 " + d.id;
+    tr.insertCell().textContent = d.created_at;
+    const badge = document.createElement("span");
+    badge.className = "badge " + d.status;
+    badge.textContent = { queued: "\u0412 \u043E\u0447\u0435\u0440\u0435\u0434\u0438", processing: "\u0420\u0430\u0441\u043F\u043E\u0437\u043D\u0430\u0451\u0442\u0441\u044F", confirmed: "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043D", completed: "\u041D\u0430 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0435", failed: "\u041D\u0443\u0436\u0435\u043D \u0440\u0443\u0447\u043D\u043E\u0439 \u0432\u0432\u043E\u0434" }[d.status] || d.status;
+    tr.insertCell().append(badge);
+    const button = document.createElement("button");
+    button.textContent = "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u2192";
+    button.onclick = () => safe(() => open(d.id));
+    tr.insertCell().append(button);
+  }
+  wrapper.append(table);
+  box.append(wrapper);
 }
 async function refresh() {
-  const docs = await api("/documents");
-  $("document-list").replaceChildren(...docs.map((d) => row(`\u2116 ${d.id} \xB7 ${d.created_at} \xB7 ${{ queued: "\u0412 \u043E\u0447\u0435\u0440\u0435\u0434\u0438", processing: "\u0420\u0430\u0441\u043F\u043E\u0437\u043D\u0430\u0451\u0442\u0441\u044F", completed: "\u0427\u0435\u0440\u043D\u043E\u0432\u0438\u043A \u0433\u043E\u0442\u043E\u0432", failed: "\u041D\u0443\u0436\u0435\u043D \u0440\u0443\u0447\u043D\u043E\u0439 \u0432\u0432\u043E\u0434" }[d.status] || d.status}`, "\u041E\u0442\u043A\u0440\u044B\u0442\u044C", () => safe(() => open(d.id)))));
+  documents = await api("/documents");
+  renderDocuments();
 }
 async function enter() {
   profile = await api("/me");
@@ -196,6 +244,16 @@ document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => safe(as
   if (b.dataset.tab === "admin") await admin();
   if (b.dataset.tab === "documents") await refresh();
 }));
+$("document-search").oninput = renderDocuments;
+document.querySelectorAll("[data-filter]").forEach((b) => b.onclick = () => {
+  documentFilter = b.dataset.filter;
+  document.querySelectorAll("[data-filter]").forEach((x) => x.classList.toggle("active", x === b));
+  renderDocuments();
+});
+const fileInput = document.querySelector("#upload-form input[type=file]");
+fileInput.onchange = () => {
+  $("file-name").textContent = fileInput.files?.[0]?.name || "\uFF0B \u0412\u044B\u0431\u0440\u0430\u0442\u044C \u0444\u0430\u0439\u043B";
+};
 safe(async () => {
   try {
     await enter();
