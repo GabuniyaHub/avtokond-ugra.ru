@@ -132,3 +132,18 @@ def test_real_ocr_and_backup(tmp_path):
         with sqlite3.connect(tmp_path/'restored'/'database.sqlite') as restored:
             assert restored.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
             assert restored.execute('SELECT count(*) FROM inspections').fetchone()[0] == 1
+
+
+def test_manual_inspection_without_document():
+    with TestClient(app) as c:
+        authenticate(c)
+        before = len(c.get('/api/documents').json())
+        data = {'request_key': 'manual-inspection-key-123456', 'values': {'brand': 'ПАЗ', 'model': '32054', 'category': 'D/M3', 'reg_number': 'А123ВС72', 'owner': 'ООО Пример'}, 'datetime': '2026-12-06T09:00', 'mileage': 12500, 'result': 'passed', 'remarks': '', 'conclusion': 'Проверено'}
+        response = c.post('/api/inspections/manual', json=data)
+        assert response.status_code == 200, response.text
+        assert c.post('/api/inspections/manual', json=data).json()['duplicate'] is True
+        assert len(c.get('/api/documents').json()) == before
+        records = c.get('/api/inspections', params={'q':'А123ВС72'}).json()
+        assert len(records) == 1 and records[0]['document_id'] is None
+        authenticate(c, 'office', 'office-password-1234')
+        assert c.post('/api/inspections/manual', json=data).status_code == 403

@@ -182,7 +182,7 @@ class Confirmation(BaseModel):
 
 
 @app.post('/api/documents/{doc_id}/confirm')
-def confirm(doc_id: int, data: Confirmation, u=Depends(user)):
+def confirm(doc_id: int | None, data: Confirmation, u=Depends(user)):
     require(u, 'mechanic')
     values = {name: data.values.get(name, '').strip() for name in FIELDS}
     for name in ('reg_number', 'brand', 'model', 'category', 'owner'):
@@ -206,7 +206,8 @@ def confirm(doc_id: int, data: Confirmation, u=Depends(user)):
     digest = hashlib.sha256(json.dumps(data.model_dump(), sort_keys=True).encode()).hexdigest()
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        doc = document(c, doc_id, u)
+        if doc_id is not None:
+            document(c, doc_id, u)
         allowed_categories = json.loads(c.execute("SELECT values_json FROM dictionaries WHERE name='categories'").fetchone()[0])
         if values['category'] not in allowed_categories:
             raise HTTPException(422, 'Категория отсутствует в справочнике. Обратитесь к ответственному сотруднику')
@@ -235,6 +236,11 @@ def confirm(doc_id: int, data: Confirmation, u=Depends(user)):
         audit(c, u['id'], 'vehicles', vehicle_id, 'upsert', dict(before) if before else None, values)
         audit(c, u['id'], 'inspections', inspection_id, 'confirm', after=data.model_dump())
     return {'id': inspection_id, 'duplicate': False}
+
+
+@app.post('/api/inspections/manual')
+def manual_inspection(data: Confirmation, u=Depends(user)):
+    return confirm(None, data, u)
 
 
 @app.get('/api/vehicles')

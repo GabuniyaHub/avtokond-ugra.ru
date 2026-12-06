@@ -60,7 +60,7 @@ def initialize():
           name TEXT NOT NULL, original_value TEXT, verified_value TEXT, confidence REAL, status TEXT DEFAULT 'draft',
           verified_by INTEGER REFERENCES users(id), verified_at TEXT);
         CREATE TABLE IF NOT EXISTS inspections(id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
-          document_id INTEGER NOT NULL UNIQUE REFERENCES documents(id), mechanic_id INTEGER NOT NULL REFERENCES users(id),
+          document_id INTEGER UNIQUE REFERENCES documents(id), mechanic_id INTEGER NOT NULL REFERENCES users(id),
           datetime TEXT NOT NULL, mileage INTEGER NOT NULL, result TEXT NOT NULL, remarks TEXT NOT NULL,
           conclusion TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'confirmed', confirmed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
           request_key TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL);
@@ -68,6 +68,21 @@ def initialize():
           entity_id INTEGER NOT NULL, action TEXT NOT NULL, before_json TEXT, after_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS dictionaries(name TEXT PRIMARY KEY, values_json TEXT NOT NULL);
         ''')
+        columns = c.execute('PRAGMA table_info(inspections)').fetchall()
+        if any(r['name'] == 'document_id' and r['notnull'] for r in columns):
+            backup = DATA / 'before-manual-inspections.sqlite'
+            if not backup.exists():
+                with sqlite3.connect(backup) as target:
+                    c.backup(target)
+                backup.chmod(0o600)
+            schema = c.execute("SELECT sql FROM sqlite_master WHERE name='inspections'").fetchone()[0]
+            schema = schema.replace('inspections', 'inspections_manual_migration', 1).replace('document_id INTEGER NOT NULL UNIQUE', 'document_id INTEGER UNIQUE')
+            c.execute('BEGIN IMMEDIATE')
+            c.execute(schema)
+            c.execute('INSERT INTO inspections_manual_migration SELECT * FROM inspections')
+            c.execute('DROP TABLE inspections')
+            c.execute('ALTER TABLE inspections_manual_migration RENAME TO inspections')
+            c.commit()
         c.execute('INSERT OR IGNORE INTO model_versions(version,config) VALUES(?,?)',
                   ('tesseract-baseline-v1', json.dumps({'engine': 'tesseract', 'languages': 'rus+eng', 'psm': 6})))
         c.execute('INSERT OR IGNORE INTO dictionaries VALUES(?,?)', ('categories', json.dumps(['B/M1', 'B/M2', 'D/M2', 'D/M3'])))

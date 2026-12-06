@@ -107,7 +107,7 @@ async function open(id) {
   requestKey = crypto.randomUUID();
   tab("review");
   $("doc-number").textContent = String(id);
-  $("original").src = `/api/documents/${id}/original`;
+  if (id !== null) $("original").src = `/api/documents/${id}/original`;
   $("confirm-form").querySelectorAll("input,textarea,select").forEach((e) => e.disabled = false);
   $("confirm-form").reset();
   $("fields").replaceChildren();
@@ -121,9 +121,15 @@ async function open(id) {
     label.append(input);
     $("fields").append(label);
   }
+  setupReviewMode(id === null);
   await state(true);
 }
 async function state(fill = false) {
+  if (currentDoc === null) {
+    $("job-state").textContent = "\u0420\u0443\u0447\u043D\u043E\u0439 \u0432\u0432\u043E\u0434 \u2014 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442 \u043D\u0435 \u0442\u0440\u0435\u0431\u0443\u0435\u0442\u0441\u044F";
+    $("confirm-button").disabled = !profile.roles.includes("mechanic");
+    return;
+  }
   const data = await api(`/documents/${currentDoc}/recognition`);
   const j = data.job;
   const busy = j && ["queued", "processing"].includes(j.status);
@@ -183,9 +189,12 @@ $("confirm-form").onsubmit = (e) => {
     const f = new FormData(e.target);
     const values = Object.fromEntries(Object.keys(labels).map((k) => [k, String(f.get(k) || "")]));
     const body = { request_key: requestKey, values, datetime: f.get("datetime"), mileage: Number(f.get("mileage")), result: f.get("result"), remarks: f.get("remarks"), conclusion: f.get("conclusion") };
-    const result = await api(`/documents/${currentDoc}/confirm`, { method: "POST", body: JSON.stringify(body) });
+    const result = await api(currentDoc === null ? "/inspections/manual" : `/documents/${currentDoc}/confirm`, { method: "POST", body: JSON.stringify(body) });
     notice("\u041E\u0441\u043C\u043E\u0442\u0440 \u2116 " + result.id + " \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043D \u0438 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D");
-    await state();
+    if (currentDoc === null) {
+      tab("history");
+      await history();
+    } else await state();
   });
 };
 async function history(q = "") {
@@ -310,6 +319,21 @@ const fileInput = document.querySelector("#upload-form input[type=file]");
 fileInput.onchange = () => {
   $("file-name").textContent = fileInput.files?.[0]?.name || "\uFF0B \u0412\u044B\u0431\u0440\u0430\u0442\u044C \u0444\u0430\u0439\u043B";
 };
+const manualButton = document.createElement("button");
+manualButton.type = "button";
+manualButton.className = "secondary manual-button";
+manualButton.textContent = "\uFF0B \u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0432\u0440\u0443\u0447\u043D\u0443\u044E \u0431\u0435\u0437 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u0430";
+manualButton.onclick = () => safe(() => open(null));
+$("upload-box").append(manualButton);
+function setupReviewMode(manual) {
+  const review = document.querySelector(".review");
+  review.classList.toggle("manual-mode", manual);
+  review.firstElementChild.hidden = manual;
+  $("retry").hidden = manual;
+  $("doc-number").textContent = manual ? "\u2014 \u0440\u0443\u0447\u043D\u043E\u0439 \u0432\u0432\u043E\u0434" : String(currentDoc);
+  const checkbox = document.querySelector("#confirm-form input[type=checkbox]");
+  if (checkbox.parentElement?.lastChild) checkbox.parentElement.lastChild.textContent = manual ? "\u042F \u043F\u0440\u043E\u0432\u0435\u0440\u0438\u043B \u0432\u0432\u0435\u0434\u0451\u043D\u043D\u044B\u0435 \u0440\u0435\u043A\u0432\u0438\u0437\u0438\u0442\u044B \u0438 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0430\u044E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u044B \u043E\u0441\u043C\u043E\u0442\u0440\u0430" : "\u042F \u0441\u0432\u0435\u0440\u0438\u043B \u0440\u0435\u043A\u0432\u0438\u0437\u0438\u0442\u044B \u0441 \u043E\u0440\u0438\u0433\u0438\u043D\u0430\u043B\u043E\u043C \u0438 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0430\u044E \u0432\u0432\u0435\u0434\u0451\u043D\u043D\u044B\u0435 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u044B \u043E\u0441\u043C\u043E\u0442\u0440\u0430";
+}
 safe(async () => {
   try {
     await enter();
