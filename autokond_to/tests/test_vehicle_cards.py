@@ -32,7 +32,7 @@ def test_current_vehicle_edit_photo_access_and_conflict(isolated_card_database):
         url = f'/api/vehicles/{identity}'
         card = client.get(url).json()
         assert 'year' not in card['vehicle']
-        assert card['photos'] == [{'id': doc, 'url': f'/api/documents/{doc}/original'}]
+        assert len(card['photos']) == 1 and card['photos'][0]['url'] == f'/api/documents/{doc}/original'
         assert client.get(card['photos'][0]['url']).content == b'photo-for-access-check'
         values = dict(card['vehicle'])
         for k in ('id', 'source'):

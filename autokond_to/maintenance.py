@@ -35,7 +35,7 @@ def backup(destination):
             if legacy_copy.exists():
                 archive.add(legacy_copy, arcname='legacy-database.sqlite')
             with sqlite3.connect(copy) as connection:
-                for (path,) in connection.execute('SELECT path FROM documents'):
+                for (path,) in connection.execute('SELECT path FROM documents UNION SELECT path FROM document_images'):
                     archive.add(DATA/path, arcname=path)
     target.chmod(0o600)
     return target

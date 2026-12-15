@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from . import legacy
 from .db import DATA, audit, db
+from .document_images import image_rows, public_images
 
 EDITABLE = ('reg_number', 'brand', 'model', 'category', 'owner', 'vin', 'body_number', 'chassis_number')
 
@@ -50,9 +51,9 @@ def get_card(identity, u):
                         for r in legacy.records(limit=None)
                         if r['reg_number'].replace(' ', '').upper() == vehicle['reg_number'].replace(' ', '').upper()]
             history = sorted(history, key=lambda r: r['datetime'], reverse=True)[:200]
-            docs = c.execute('SELECT id,path FROM documents WHERE vehicle_id=? AND (uploaded_by=? OR ?) ORDER BY id DESC',
+            docs = c.execute('SELECT * FROM documents WHERE vehicle_id=? AND (uploaded_by=? OR ?) ORDER BY id DESC',
                              (vehicle['id'], u['id'], int('manager' in u['roles'].split(',')))).fetchall()
-        photos = [{'id': d['id'], 'url': f"/api/documents/{d['id']}/original"} for d in docs if (DATA / d['path']).is_file()]
+        photos = [photo for d in docs for photo in public_images([r for r in image_rows(c,d) if (DATA/r['path']).is_file()])]
         # Не раскрываем пути к оригиналам и не связываем документы по догадке или OCR.
         public = {k: vehicle.get(k) or '' for k in EDITABLE}
         public.update(id=vehicle['id'], source=vehicle['source'])

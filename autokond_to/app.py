@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from .db import DATA, audit, db, initialize, password_hash
 from .ocr import FIELDS
 from . import legacy
+from .document_images import image_rows, public_images
 from .vehicle_cards import VehicleUpdate, get_card, save_card
 
 
@@ -94,23 +95,37 @@ def logout(request: Request, response: Response, u=Depends(user)):
 
 
 @app.post('/api/documents')
-async def upload(file: UploadFile = File(...), u=Depends(user)):
+async def upload(request: Request, file: UploadFile = File(...), owner_file: UploadFile | None = File(default=None), u=Depends(user)):
     require(u, 'mechanic')
-    content = await file.read(10*1024*1024+1)
-    await file.close()
-    if len(content) > 10*1024*1024:
-        raise HTTPException(413, 'Максимальный размер — 10 МБ')
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter('error', Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(content)) as image:
-                fmt = image.format
-                if fmt not in ('JPEG', 'PNG') or image.width*image.height > 24000000:
-                    raise ValueError()
-                image.verify()
-    except Exception:
-        raise HTTPException(400, 'Нужен целый JPEG/PNG размером до 24 мегапикселей')
-    digest = hashlib.sha256(content).hexdigest()
+    form = await request.form()
+    uploads = [(key, value) for key, value in form.multi_items() if hasattr(value, 'filename')]
+    if len(uploads) > 2 or any(key not in ('file', 'owner_file') for key, _ in uploads) or len({key for key, _ in uploads}) != len(uploads):
+        raise HTTPException(422, 'Загрузите до двух разных сторон СТС одного автомобиля')
+    pictures = []
+    for incoming in (file, owner_file):
+        if incoming is None or not incoming.filename:
+            continue
+        content = await incoming.read(10*1024*1024+1)
+        await incoming.close()
+        if len(content) > 10*1024*1024:
+            raise HTTPException(413, 'Максимальный размер каждой фотографии — 10 МБ')
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', Image.DecompressionBombWarning)
+                with Image.open(io.BytesIO(content)) as image:
+                    fmt = image.format
+                    if fmt not in ('JPEG', 'PNG') or image.width*image.height > 24000000:
+                        raise ValueError()
+                    image.verify()
+        except Exception:
+            raise HTTPException(400, 'Каждая сторона СТС должна быть целым JPEG/PNG до 24 мегапикселей')
+        pictures.append({'content':content, 'sha256':hashlib.sha256(content).hexdigest(), 'format':fmt})
+    if not pictures:
+        raise HTTPException(422, 'Добавьте фотографию СТС')
+    if len({p['sha256'] for p in pictures}) != len(pictures):
+        raise HTTPException(422, 'Выбрана одна и та же фотография. Нужны разные стороны одного СТС')
+    digest = pictures[0]['sha256'] if len(pictures) == 1 else hashlib.sha256(('sts-pair:'+':'.join(sorted(p['sha256'] for p in pictures))).encode()).hexdigest()
+    created = []
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         existing = c.execute('SELECT id FROM documents WHERE uploaded_by=? AND sha256=?', (u['id'], digest)).fetchone()
@@ -118,19 +133,27 @@ async def upload(file: UploadFile = File(...), u=Depends(user)):
             return {'id': existing['id'], 'duplicate': True}
         directory = DATA / 'originals'
         directory.mkdir(mode=0o700, exist_ok=True)
-        path = 'originals/' + secrets.token_hex(24) + ('.jpg' if fmt == 'JPEG' else '.png')
         try:
-            with (DATA/path).open('xb') as output:
-                output.write(content)
-            (DATA/path).chmod(0o600)
-            doc_id = c.execute('INSERT INTO documents(uploaded_by,sha256,path,media_type) VALUES(?,?,?,?)', (u['id'], digest, path, 'image/jpeg' if fmt == 'JPEG' else 'image/png')).lastrowid
-            job_id = c.execute("INSERT INTO recognition_jobs(document_id,model_id,initiated_by,status) VALUES(?,1,?,'queued')", (doc_id, u['id'])).lastrowid
-            audit(c, u['id'], 'documents', doc_id, 'upload')
+            for picture in pictures:
+                picture['path'] = 'originals/' + secrets.token_hex(24) + ('.jpg' if picture['format'] == 'JPEG' else '.png')
+                picture['media_type'] = 'image/jpeg' if picture['format'] == 'JPEG' else 'image/png'
+                path = DATA / picture['path']
+                with path.open('xb') as output:
+                    created.append(path)
+                    output.write(picture['content'])
+                path.chmod(0o600)
+            primary = pictures[0]
+            doc_id = c.execute('INSERT INTO documents(uploaded_by,sha256,path,media_type) VALUES(?,?,?,?)', (u['id'], digest, primary['path'], primary['media_type'])).lastrowid
+            for position, picture in enumerate(pictures, 1):
+                c.execute('INSERT INTO document_images(document_id,position,sha256,path,media_type) VALUES(?,?,?,?,?)', (doc_id, position, picture['sha256'], picture['path'], picture['media_type']))
+            job_id = c.execute("INSERT INTO recognition_jobs(document_id,model_id,initiated_by,status) VALUES(?,(SELECT MAX(id) FROM model_versions),?,'queued')", (doc_id, u['id'])).lastrowid
+            audit(c, u['id'], 'documents', doc_id, 'upload', after={'image_count':len(pictures)})
             c.commit()
         except Exception:
-            (DATA/path).unlink(missing_ok=True)
+            for path in created:
+                path.unlink(missing_ok=True)
             raise
-    return {'id': doc_id, 'job_id': job_id, 'duplicate': False}
+    return {'id': doc_id, 'job_id': job_id, 'duplicate': False, 'image_count':len(pictures)}
 
 
 @app.get('/api/documents')
@@ -147,14 +170,26 @@ def original(doc_id: int, u=Depends(user)):
     return FileResponse(DATA/doc['path'], media_type=doc['media_type'], headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
 
+@app.get('/api/documents/{doc_id}/images/{image_id}/original')
+def side_original(doc_id: int, image_id: int, u=Depends(user)):
+    with db() as c:
+        document(c, doc_id, u)
+        image = c.execute('SELECT * FROM document_images WHERE id=? AND document_id=?', (image_id, doc_id)).fetchone()
+        if not image or not (DATA/image['path']).is_file():
+            raise HTTPException(404, 'Фотография не найдена')
+        audit(c, u['id'], 'documents', doc_id, 'view_original', after={'image_id':image_id})
+    return FileResponse(DATA/image['path'], media_type=image['media_type'], headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+
+
 @app.get('/api/documents/{doc_id}/recognition')
 def recognition(doc_id: int, u=Depends(user)):
     with db() as c:
-        document(c, doc_id, u)
+        doc = document(c, doc_id, u)
+        images = public_images(image_rows(c, doc))
         job = c.execute('SELECT * FROM recognition_jobs WHERE document_id=? ORDER BY id DESC LIMIT 1', (doc_id,)).fetchone()
         fields = [dict(r) for r in c.execute('SELECT * FROM recognized_fields WHERE job_id=?', (job['id'],))] if job else []
         inspection = c.execute('SELECT id FROM inspections WHERE document_id=?', (doc_id,)).fetchone()
-    return {'job': dict(job) if job else None, 'fields': fields, 'inspection_id': inspection['id'] if inspection else None}
+    return {'job': dict(job) if job else None, 'fields': fields, 'inspection_id': inspection['id'] if inspection else None, 'images':images, 'warnings':json.loads(job['warnings']) if job else []}
 
 
 @app.post('/api/documents/{doc_id}/retry')
@@ -167,7 +202,7 @@ def retry(doc_id: int, u=Depends(user)):
             raise HTTPException(409, 'Осмотр уже подтверждён')
         if c.execute("SELECT 1 FROM recognition_jobs WHERE document_id=? AND status IN ('queued','processing')", (doc_id,)).fetchone():
             raise HTTPException(409, 'Задание уже выполняется')
-        job = c.execute("INSERT INTO recognition_jobs(document_id,model_id,initiated_by,status) VALUES(?,1,?,'queued')", (doc_id, u['id'])).lastrowid
+        job = c.execute("INSERT INTO recognition_jobs(document_id,model_id,initiated_by,status) VALUES(?,(SELECT MAX(id) FROM model_versions),?,'queued')", (doc_id, u['id'])).lastrowid
         audit(c, u['id'], 'recognition_jobs', job, 'retry')
     return {'id': job}
 

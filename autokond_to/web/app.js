@@ -82,7 +82,7 @@ async function state(fill = false) { if (currentDoc === null) {
     $("job-state").textContent = "Ручной ввод — документ не требуется";
     $("confirm-button").disabled = !profile.roles.includes("mechanic");
     return;
-} const data = await api(`/documents/${currentDoc}/recognition`); const j = data.job; const busy = j && ['queued', 'processing'].includes(j.status); $('job-state').textContent = (j ? { queued: 'Ожидание обработчика', processing: 'Распознавание', completed: 'Черновик готов — сверьте каждое поле', failed: 'Распознавание не удалось. Доступен ручной ввод.' }[j.status] : 'Ручной ввод') + (j?.error ? ' · ' + j.error : '') + (data.inspection_id ? ' · Осмотр уже подтверждён № ' + data.inspection_id : ''); $('raw-text').textContent = j?.raw_text || 'Текст пока отсутствует'; $('retry').disabled = busy || !!data.inspection_id; $('retry').hidden = !profile.roles.includes('mechanic'); $('confirm-button').disabled = busy || !!data.inspection_id || !profile.roles.includes('mechanic'); if (fill || !busy && $('fields').dataset.pending === '1') {
+} const data = await api(`/documents/${currentDoc}/recognition`); renderReviewImages(data.images || []); const j = data.job; const busy = j && ['queued', 'processing'].includes(j.status); $('job-state').textContent = (j ? { queued: 'Ожидание обработчика', processing: 'Распознавание', completed: 'Черновик готов — сверьте каждое поле', failed: 'Распознавание не удалось. Доступен ручной ввод.' }[j.status] : 'Ручной ввод') + (j?.error ? ' · ' + j.error : '') + (data.warnings?.length ? ' · ' + data.warnings.join(' ') : '') + (data.inspection_id ? ' · Осмотр уже подтверждён № ' + data.inspection_id : ''); $('raw-text').textContent = j?.raw_text || 'Текст пока отсутствует'; $('retry').disabled = busy || !!data.inspection_id; $('retry').hidden = !profile.roles.includes('mechanic'); $('confirm-button').disabled = busy || !!data.inspection_id || !profile.roles.includes('mechanic'); if (fill || !busy && $('fields').dataset.pending === '1') {
     for (const field of data.fields) {
         const input = $('confirm-form').elements.namedItem(field.name);
         if (input)
@@ -94,7 +94,7 @@ $('login-form').onsubmit = e => { e.preventDefault(); safe(async () => { const f
 $('logout').onclick = () => safe(async () => { await api('/logout', { method: 'POST' }); location.reload(); });
 $('upload-form').onsubmit = e => { e.preventDefault(); safe(async () => { const button = e.target.querySelector('button'); button.disabled = true; try {
     const result = await api('/documents', { method: 'POST', body: new FormData(e.target) });
-    notice(result.duplicate ? 'Этот документ уже загружен' : 'Документ загружен');
+    notice(result.duplicate ? 'Этот комплект СТС уже загружен' : 'Фотографии СТС загружены');
     await open(result.id);
 }
 finally {
@@ -180,8 +180,37 @@ document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => safe(asyn
     await refresh(); }));
 $('document-search').oninput = renderDocuments;
 document.querySelectorAll('[data-filter]').forEach(b => b.onclick = () => { documentFilter = b.dataset.filter; document.querySelectorAll('[data-filter]').forEach(x => x.classList.toggle('active', x === b)); renderDocuments(); });
-const fileInput = document.querySelector('#upload-form input[type=file]');
-fileInput.onchange = () => { $('file-name').textContent = fileInput.files?.[0]?.name || '＋ Выбрать файл'; };
+for (const [name, title, preview] of [['file', 'file-name', 'file-preview'], ['owner_file', 'owner-file-name', 'owner-file-preview']]) {
+    const input = document.querySelector(`#upload-form input[name="${name}"]`);
+    let url = '';
+    input.onchange = () => { if (url)
+        URL.revokeObjectURL(url); const file = input.files?.[0]; input.setCustomValidity(file && file.size > 10 * 1024 * 1024 ? 'Размер каждой фотографии должен быть не более 10 МБ' : ''); $(title).textContent = file?.name || (name === 'file' ? 'Выбрать фотографию' : 'Выбрать вторую фотографию (необязательно)'); const image = $(preview); image.hidden = !file; if (file) {
+        url = URL.createObjectURL(file);
+        image.src = url;
+    }
+    else
+        image.removeAttribute('src'); };
+}
+function renderReviewImages(images) {
+    const box = $('review-photo-tabs');
+    const key = images.map(p => p.id + ':' + p.label).join('|');
+    if (box.dataset.key === key)
+        return;
+    box.dataset.key = key;
+    box.replaceChildren();
+    const selected = $('original').getAttribute('src');
+    const choose = (photo) => { $('original').src = photo.url; $('original').alt = photo.label; box.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.url === photo.url)); };
+    for (const photo of images) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = photo.label;
+        button.dataset.url = photo.url;
+        button.onclick = () => choose(photo);
+        box.append(button);
+    }
+    if (images.length)
+        choose(images.find(p => p.url === selected) || images[0]);
+}
 const manualButton = document.createElement('button');
 manualButton.type = 'button';
 manualButton.className = 'secondary manual-button';
@@ -267,7 +296,7 @@ function renderVehiclePhoto() {
         for (const photo of vehicleCard.photos) {
             const option = document.createElement('option');
             option.value = String(photo.id);
-            option.textContent = 'Документ № ' + photo.id;
+            option.textContent = photo.label || 'Документ № ' + photo.document_id;
             select.append(option);
         }
         select.onchange = () => show(vehicleCard.photos.find((p) => String(p.id) === select.value));

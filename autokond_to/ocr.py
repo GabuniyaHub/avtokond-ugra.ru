@@ -1,4 +1,5 @@
 import re
+import json
 import shutil
 import subprocess
 import time
@@ -6,6 +7,8 @@ from datetime import datetime, timezone
 
 from PIL import Image, ImageOps
 from .db import DATA, db
+from .document_images import image_rows
+from .plate_ocr import recognize_plate
 
 FIELDS = ('vin', 'reg_number', 'brand', 'model', 'category', 'owner', 'year', 'body_number', 'chassis_number')
 
@@ -20,6 +23,8 @@ def extract(text):
     vin = re.search(r'(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])', vin_text)
     if vin:
         output['vin'] = vin.group()
+    # На копиях подпись часто склеивается со значением: «знакА123ВС186».
+    upper = re.sub(r'(ЗНАК|НОМЕР)(?=[АВЕКМНОРСТУХABEKMHOPCTYX]\s*\d{3})', r'\1 ', upper)
     plate = re.search(
         r'(?<![А-ЯA-Z0-9])[АВЕКМНОРСТУХABEKMHOPCTYX]\s*\d{3}\s*'
         r'[АВЕКМНОРСТУХABEKMHOPCTYX0]{2}\s*\d{2,3}(?!\d)', upper,
@@ -58,7 +63,7 @@ def extract(text):
                     number = re.search(r'(?<![A-Z0-9])[A-ZА-Я0-9]{8,17}(?![A-Z0-9])', tail.upper())
                     if number and any(char.isdigit() for char in number.group()):
                         output[field] = number.group()
-    start = next((i + 1 for i, line in enumerate(lines) if re.search(r'СОБСТВЕННИК.*ВЛАДЕЛЕЦ', line, re.I)), None)
+    start = next((i + 1 for i, line in enumerate(lines) if re.search(r'СОБСТВЕННИК', line, re.I)), None)
     if start is not None:
         owner = []
         for line in lines[start:start + 10]:
@@ -77,6 +82,8 @@ def extract(text):
 def recognize(image):
     """Bounded orientation search, then two text layouts for the best orientation."""
     image = ImageOps.exif_transpose(image).convert('RGB')
+    image.thumbnail((2400,2400))
+    binary = ImageOps.grayscale(image).point(lambda value:255 if value>100 else 0)
     image.thumbnail((2200, 2200))
     image = ImageOps.autocontrast(ImageOps.grayscale(image))
     if max(image.size) < 1800:
@@ -106,14 +113,65 @@ def recognize(image):
         score += min(len(re.findall(r'[А-Яа-я]{3,}', value)), 50) / 10
         if score > best_score:
             best_text, best_score, best_angle = value, score, angle
-        if angle == 0 and score >= 135:
+        orientation_labels = re.findall(r'СВИДЕТЕЛЬСТВО|ГОСУДАРСТВЕН|МАРКА|МОДЕЛЬ|СОБСТВЕННИК|РЕГИСТРАЦ|КАТЕГОРИЯ',value.upper())
+        if angle == 0 and (score >= 135 or len(orientation_labels) >= 3):
             break
     alternate = read(image.rotate(best_angle, expand=True), 11)
     fields = extract(best_text)
     for name, value in extract(alternate).items():
         if not fields[name]:
             fields[name] = value
-    return fields, best_text + '\n\n--- Дополнительный проход ---\n' + alternate
+    binary_text = ''
+    owner_side = bool(re.search(r'СОБСТВЕННИК|ВЛАДЕЛЕЦ', best_text+alternate, re.I))
+    if (not fields['reg_number'] and not owner_side) or (owner_side and not fields['owner']):
+        binary.thumbnail((2400,2400))
+        if max(binary.size)<2400:
+            scale=2400/max(binary.size)
+            binary=binary.resize((round(binary.width*scale),round(binary.height*scale)))
+        binary_text = read(binary.rotate(best_angle,expand=True),6)
+        cleaned=extract(binary_text)
+        if not fields['reg_number'] and not owner_side:fields['reg_number']=cleaned['reg_number']
+        owner_side = owner_side or bool(re.search(r'СОБСТВЕННИК|ВЛАДЕЛЕЦ',binary_text,re.I))
+        if owner_side and not fields['owner']:fields['owner']=cleaned['owner']
+    plate_text = ''
+    if not fields['reg_number'] and not re.search(r'СОБСТВЕННИК|ВЛАДЕЛЕЦ', best_text+alternate, re.I):
+        try:
+            fields['reg_number'], plate_text = recognize_plate(image.rotate(best_angle, expand=True))
+        except (subprocess.TimeoutExpired, RuntimeError):
+            plate_text = 'Строку госномера не удалось прочитать; доступен ручной ввод.'
+    return fields, best_text + '\n\n--- Дополнительный проход ---\n' + alternate + '\n\n--- Чёрно-белый проход ---\n' + binary_text + '\n\n--- Строка госномера ---\n' + plate_text
+
+
+def merge_sides(results):
+    fields = dict.fromkeys(FIELDS, '')
+    roles, notes = [], []
+    evidence = {name:set() for name in FIELDS}
+    titles = dict(zip(FIELDS, ('VIN','Госномер','Марка','Модель','Категория','Собственник','Год','Номер кузова','Номер шасси')))
+    for values, text in results:
+        if re.search(r'СОБСТВЕННИК|ВЛАДЕЛЕЦ', text, re.I):
+            role = 'owner'
+        elif values['reg_number'] or values['model'] or values['vin'] or values['category'] or re.search(r'МАРКА|КАТЕГОРИЯ|РЕГИСТРАЦИОН', text, re.I):
+            role = 'vehicle'
+        else:
+            role = 'unknown'
+        roles.append(role)
+        # Особые отметки на обороте тоже могут содержать VIN/номера: они
+        # не должны заменять реквизиты с транспортной стороны.
+        for name, value in values.items():
+            if value and ((role == 'owner' and name == 'owner') or (role == 'vehicle' and name != 'owner')):
+                evidence[name].add(value)
+    for name, values in evidence.items():
+        if len(values) == 1: fields[name] = next(iter(values))
+        elif len(values) > 1: notes.append('На фотографиях разные значения поля «'+titles[name]+'». Проверьте, что загружены стороны одного СТС, и заполните поле вручную.')
+    if not fields['reg_number'] and 'vehicle' in roles:
+        notes.append('Госномер не удалось прочитать уверенно. Сверьте его с СТС и укажите вручную.')
+    if 'owner' in roles and not fields['owner']:
+        notes.append('Собственник не распознан. Укажите ФИО или название организации вручную по оборотной стороне СТС.')
+    if 'unknown' in roles:
+        notes.append('Не удалось определить одну из сторон СТС. Проверьте фотографию и заполненные поля.')
+    if len(results) == 2 and 'owner' not in roles:
+        notes.append('Сторона со сведениями о собственнике не определена. Проверьте, что выбраны обе стороны СТС.')
+    return fields, notes, roles
 
 
 def utcnow():
@@ -126,19 +184,30 @@ def run_one():
         job = c.execute("SELECT j.*,d.path FROM recognition_jobs j JOIN documents d ON d.id=j.document_id WHERE j.status='queued' AND j.available_at<=? ORDER BY j.id LIMIT 1", (time.time(),)).fetchone()
         if not job:
             return False
-        c.execute("UPDATE recognition_jobs SET status='processing',attempts=attempts+1,started_at=? WHERE id=?", (utcnow(), job['id']))
+        c.execute("UPDATE recognition_jobs SET status='processing',model_id=(SELECT MAX(id) FROM model_versions),attempts=attempts+1,started_at=? WHERE id=?", (utcnow(), job['id']))
     start = time.monotonic()
     try:
         if not shutil.which('tesseract'):
             raise RuntimeError('Tesseract не установлен. Установите движок и языки rus/eng; доступен ручной ввод.')
-        with Image.open(DATA / job['path']) as image:
-            fields, raw_text = recognize(image)
+        with db() as c:
+            doc = c.execute('SELECT * FROM documents WHERE id=?', (job['document_id'],)).fetchone()
+            images = image_rows(c, doc)
+        results = []
+        for side in images:
+            with Image.open(DATA / side['path']) as image:
+                values, text = recognize(image)
+            results.append((values, text))
+        fields, warnings, roles = merge_sides(results)
+        raw_text = '\n\n'.join(f'--- Фото {index+1}: {roles[index]} ---\n'+result[1] for index,result in enumerate(results))
         if not any(fields.values()):
             raise RuntimeError('Поля не распознаны; загрузите чёткое фото документа или заполните вручную.')
         with db() as c:
             for name, value in fields.items():
                 c.execute('INSERT INTO recognized_fields(job_id,name,original_value) VALUES(?,?,?)', (job['id'], name, value))
-            c.execute("UPDATE recognition_jobs SET status='completed',raw_text=?,completed_at=?,duration_ms=?,error=NULL WHERE id=?", (raw_text, utcnow(), (time.monotonic()-start)*1000, job['id']))
+            for side, role in zip(images, roles):
+                if side['id'] is not None:
+                    c.execute('UPDATE document_images SET detected_role=? WHERE id=?', (role, side['id']))
+            c.execute("UPDATE recognition_jobs SET status='completed',raw_text=?,warnings=?,completed_at=?,duration_ms=?,error=NULL WHERE id=?", (raw_text, json.dumps(warnings,ensure_ascii=False), utcnow(), (time.monotonic()-start)*1000, job['id']))
     except Exception as error:
         attempts = job['attempts'] + 1
         # Ошибки окружения не исправляются повторным запуском.

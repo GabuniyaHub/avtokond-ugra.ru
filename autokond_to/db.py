@@ -50,6 +50,9 @@ def initialize():
           uploaded_by INTEGER NOT NULL REFERENCES users(id), sha256 TEXT NOT NULL, path TEXT NOT NULL,
           media_type TEXT NOT NULL, type TEXT, number TEXT, date TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
           UNIQUE(uploaded_by,sha256));
+        CREATE TABLE IF NOT EXISTS document_images(id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents(id),
+          position INTEGER NOT NULL CHECK(position IN (1,2)), sha256 TEXT NOT NULL, path TEXT NOT NULL,
+          media_type TEXT NOT NULL, detected_role TEXT, UNIQUE(document_id,position), UNIQUE(document_id,sha256));
         CREATE TABLE IF NOT EXISTS model_versions(id INTEGER PRIMARY KEY, version TEXT UNIQUE NOT NULL,
           weights_path TEXT, checksum TEXT, config TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS recognition_jobs(id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents(id),
@@ -69,6 +72,8 @@ def initialize():
           entity_id INTEGER NOT NULL, action TEXT NOT NULL, before_json TEXT, after_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS dictionaries(name TEXT PRIMARY KEY, values_json TEXT NOT NULL);
         ''')
+        if not any(row['name'] == 'warnings' for row in c.execute('PRAGMA table_info(recognition_jobs)')):
+            c.execute("ALTER TABLE recognition_jobs ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]'")
         columns = c.execute('PRAGMA table_info(inspections)').fetchall()
         if any(r['name'] == 'document_id' and r['notnull'] for r in columns):
             backup = DATA / 'before-manual-inspections.sqlite'
@@ -86,6 +91,8 @@ def initialize():
             c.commit()
         c.execute('INSERT OR IGNORE INTO model_versions(version,config) VALUES(?,?)',
                   ('tesseract-baseline-v1', json.dumps({'engine': 'tesseract', 'languages': 'rus+eng', 'psm': 6})))
+        c.execute('INSERT OR IGNORE INTO model_versions(version,config) VALUES(?,?)',
+                  ('local-sts-two-sides-v2', json.dumps({'engine':'tesseract','languages':'rus+eng','plate':'anchored-line-consensus','max_images':2})))
         c.execute('INSERT OR IGNORE INTO dictionaries VALUES(?,?)', ('categories', json.dumps(['B/M1', 'B/M2', 'D/M2', 'D/M3'])))
         username, password = os.environ.get('TO_ADMIN_USER'), os.environ.get('TO_ADMIN_PASSWORD')
         if username and password and not c.execute('SELECT 1 FROM users LIMIT 1').fetchone():
