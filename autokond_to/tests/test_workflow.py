@@ -151,13 +151,13 @@ def test_manual_inspection_without_document():
 
 def test_sts_owner_category_and_zero_in_plate_are_extracted():
     fields = extract(
-        'Регистрационный знак M5530Y702\n'
+        'Регистрационный знак M1230Y702\n'
         'Марка, модель ПАЗ 4234-05\nКатегория ТС D/M3\n'
-        'СОБСТВЕННИК (владелец)\nКАРДАКОВ\nKARDAKOV\nВАЛЕРИЙ\nVALERIY\nПЕТРОВИЧ\n'
+        'СОБСТВЕННИК (владелец)\nИВАНОВ\nIVANOV\nИВАН\nIVAN\nИВАНОВИЧ\n'
         'Республика, край, область\nХанты-Мансийский округ'
     )
-    assert fields['reg_number'] == 'М553ОУ702'
-    assert fields['owner'] == 'КАРДАКОВ ВАЛЕРИЙ ПЕТРОВИЧ'
+    assert fields['reg_number'] == 'М123ОУ702'
+    assert fields['owner'] == 'ИВАНОВ ИВАН ИВАНОВИЧ'
     assert fields['category'] == 'D/M3'
     assert fields['brand'] == 'ПАЗ'
     assert fields['model'] == '4234-05'

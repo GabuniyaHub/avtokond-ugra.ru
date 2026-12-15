@@ -37,7 +37,7 @@ def test_current_vehicle_edit_photo_access_and_conflict(isolated_card_database):
         values = dict(card['vehicle'])
         for k in ('id', 'source'):
             values.pop(k)
-        values.update(owner='Новый собственник', vin='X1M4234M0D0001206')
+        values.update(owner='Новый собственник', vin='X0000000000000001')
         body = {'version': card['version'], 'values': values}
         csrf = client.headers.pop('x-csrf-token')
         assert client.put(url, json=body).status_code == 403
@@ -64,7 +64,7 @@ def test_legacy_edit_updates_registry_and_keeps_dates(tmp_path, monkeypatch):
     path = tmp_path/'legacy.sqlite'
     with sqlite3.connect(path) as old:
         old.execute('CREATE TABLE buses(id INTEGER PRIMARY KEY,model TEXT,category TEXT,datetime TEXT,owner TEXT,reg_number TEXT)')
-        old.executemany('INSERT INTO buses VALUES(?,?,?,?,?,?)', [(91,'ГАЗ А64R42','D','2026-12-17T08:30','Кардаков','А115ВЕ186'),(92,'ГАЗ А64R42','D','2026-12-10T09:00','Кардаков','А115ВЕ186')])
+        old.executemany('INSERT INTO buses VALUES(?,?,?,?,?,?)', [(91,'ГАЗ А64R42','D','2026-12-17T08:30','Иванов','А115ВС186'),(92,'ГАЗ А64R42','D','2026-12-10T09:00','Иванов','А115ВС186')])
     monkeypatch.setenv('TO_LEGACY_DB', str(path))
     checksum = hashlib.sha256(path.read_bytes()).digest()
     with TestClient(app) as client:
@@ -75,7 +75,7 @@ def test_legacy_edit_updates_registry_and_keeps_dates(tmp_path, monkeypatch):
         assert len(card['inspections']) == 2
         assert hashlib.sha256(path.read_bytes()).digest() == checksum
         values = {k:v for k,v in card['vehicle'].items() if k not in ('id', 'source')}
-        values.update(owner='Кардаков Валерий Петрович', vin='X96A64R42F0001708', reg_number='А116ВЕ186')
+        values.update(owner='Иванов Иван Иванович', vin='X0000000000000002', reg_number='А116ВС186')
         response = client.put(url, json={'version': card['version'], 'values': values})
         assert response.status_code == 200, response.text
         updated = response.json()
@@ -99,7 +99,7 @@ def test_legacy_edit_updates_registry_and_keeps_dates(tmp_path, monkeypatch):
             c.execute("INSERT INTO vehicles(reg_number,brand,model,category,owner) VALUES('Е111РН186','ПАЗ','4234','D/M3','Владелец')")
         values['reg_number'] = 'Е111РН186'
         assert client.put(url, json={'version': updated['version'], 'values': values}).status_code == 409
-        assert client.get(url).json()['vehicle']['reg_number'] == 'А116ВЕ186'
-        values['reg_number']='А116ВЕ186'
+        assert client.get(url).json()['vehicle']['reg_number'] == 'А116ВС186'
+        values['reg_number']='А116ВС186'
         values['vin']='плохой VIN'
         assert client.put(url, json={'version': updated['version'], 'values': values}).status_code == 422
