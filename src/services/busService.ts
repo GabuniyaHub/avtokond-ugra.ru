@@ -1,3 +1,4 @@
+import { publicRegistry } from './publicRegistry.js';
 import { Database } from '../database/initDB.js';
 import { Buses } from '../types/types.js'
 
@@ -28,7 +29,7 @@ export class BusService {
                 ORDER BY datetime DESC    
             `)
             .all();
-        return result as unknown as Buses[];
+        return publicRegistry(result as unknown as Buses[]);
     }
 
     public getBusById(id: number): Buses | undefined {
