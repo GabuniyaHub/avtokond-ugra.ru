@@ -11,32 +11,109 @@ FIELDS = ('vin', 'reg_number', 'brand', 'model', 'category', 'owner', 'year', 'b
 
 
 def extract(text):
-    """Консервативный разбор: отсутствующие значения остаются пустыми."""
+    """Extract only evidence present in OCR; missing fields remain empty."""
     output = dict.fromkeys(FIELDS, '')
-    upper = text.upper()
-    vin = re.search(r'(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])', upper)
+    lines = [re.sub(r'\s+', ' ', line).strip() for line in text.splitlines() if line.strip()]
+    upper = '\n'.join(lines).upper()
+    upper = re.sub(r'(?<=[A-Z0-9]) (?=[A-Z0-9]{1,4}(?:\n|$))', '', upper)
+    vin_text = upper.translate(str.maketrans('АВЕКМНОРСТУХ', 'ABEKMHOPCTYX'))
+    vin = re.search(r'(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])', vin_text)
     if vin:
         output['vin'] = vin.group()
-    plate = re.search(r'[АВЕКМНОРСТУХABEKMHOPCTYX]\s*\d{3}\s*[АВЕКМНОРСТУХABEKMHOPCTYX]{2}\s*\d{2,3}', upper)
+    plate = re.search(
+        r'(?<![А-ЯA-Z0-9])[АВЕКМНОРСТУХABEKMHOPCTYX]\s*\d{3}\s*'
+        r'[АВЕКМНОРСТУХABEKMHOPCTYX0]{2}\s*\d{2,3}(?!\d)', upper,
+    )
     if plate:
-        output['reg_number'] = re.sub(r'\s', '', plate.group()).translate(str.maketrans('ABEKMHOPCTYX', 'АВЕКМНОРСТУХ'))
+        value = re.sub(r'\s', '', plate.group())
+        output['reg_number'] = (value[:4] + value[4:6].replace('0', 'O') + value[6:]).translate(
+            str.maketrans('ABEKMHOPCTYX', 'АВЕКМНОРСТУХ'),
+        )
     category = re.search(r'\b([ABCDАВСД])\s*/\s*[MМ]([123])\b', upper)
     if category:
         output['category'] = category[1].translate(str.maketrans('АВСД', 'ABCD')) + '/M' + category[2]
-    for line in text.splitlines():
-        match = re.search(r'(?:марка[, ]*модель|марка|модель)\s*[:\-]?\s+(.+)', line, re.I)
-        if match:
+    else:
+        category = re.search(r'КАТЕГОРИ[ЯИ].*?\b([ABCDАВСД])\s*$', upper, re.M)
+        if category:
+            output['category'] = category[1].translate(str.maketrans('АВСД', 'ABCD'))
+    for index, line in enumerate(lines):
+        match = re.search(r'(?:марка[, ]*модель|марка|Mapka|модель)\s*[:\-]?\s+(.+)', line, re.I)
+        if match and not output['model']:
             value = match[1].strip()
             parts = value.split(maxsplit=1)
             output['brand'] = parts[0]
             output['model'] = parts[1] if len(parts) > 1 else value
-        match = re.search(r'год\s+выпуска\D*((?:19|20)\d{2})', line, re.I)
+        match = re.search(r'год\s+выпуска.*?\b((?:19|20)\d{2})\b', line, re.I)
         if match:
             output['year'] = match[1]
-        match = re.search(r'(ООО|МКУ|АО|ИП)\s+[«"].+?[»"]', line)
-        if match:
-            output['owner'] = match.group()
+        for field, pattern in (
+            ('body_number', r'^КУЗОВ|^КУЗОВА'),
+            ('chassis_number', r'^ШАССИ'),
+        ):
+            if re.search(pattern, line, re.I):
+                tail = ' '.join(lines[index:index + 2])
+                if re.search(r'ОТСУТСТВУЕТ', tail, re.I):
+                    output[field] = 'ОТСУТСТВУЕТ'
+                else:
+                    number = re.search(r'(?<![A-Z0-9])[A-ZА-Я0-9]{8,17}(?![A-Z0-9])', tail.upper())
+                    if number and any(char.isdigit() for char in number.group()):
+                        output[field] = number.group()
+    start = next((i + 1 for i, line in enumerate(lines) if re.search(r'СОБСТВЕННИК.*ВЛАДЕЛЕЦ', line, re.I)), None)
+    if start is not None:
+        owner = []
+        for line in lines[start:start + 10]:
+            if re.search(r'РЕСПУБЛИКА|КРАЙ|ОБЛАСТЬ|СУБЪЕКТ|РАЙОН |НАС[., ]|УЛИЦА|ОСОБЫЕ|ХАНТЫ|ОКРУГ', line, re.I):
+                break
+            if re.search(r'[А-Яа-яЁё]', line) and not re.search(r'[a-zA-Z]', line):
+                owner.append(line)
+        output['owner'] = ' '.join(owner)
+    if not output['owner']:
+        owner = re.search(r'(?:ООО|МКУ|АО|ИП)\s+[«"].+?[»"]', text)
+        if owner:
+            output['owner'] = owner.group()
     return output
+
+
+def recognize(image):
+    """Bounded orientation search, then two text layouts for the best orientation."""
+    image = ImageOps.exif_transpose(image).convert('RGB')
+    image.thumbnail((2200, 2200))
+    image = ImageOps.autocontrast(ImageOps.grayscale(image))
+    if max(image.size) < 1800:
+        scale = 1800 / max(image.size)
+        image = image.resize((round(image.width * scale), round(image.height * scale)))
+    best_text, best_score, best_angle = '', -1, 0
+    import io
+    import os
+    env = {**os.environ, 'OMP_THREAD_LIMIT': '1'}
+
+    def read(candidate, psm):
+        stream = io.BytesIO()
+        candidate.save(stream, format='PNG')
+        result = subprocess.run(
+            ['tesseract', 'stdin', 'stdout', '-l', 'rus+eng', '--psm', str(psm)],
+            input=stream.getvalue(), capture_output=True, timeout=30, env=env,
+        )
+        if result.returncode:
+            raise RuntimeError(result.stderr.decode(errors='replace')[-1000:])
+        return result.stdout.decode(errors='replace')
+
+    for angle in (0, 90, 180, 270):
+        value = read(image.rotate(angle, expand=True), 6)
+        fields = extract(value)
+        score = sum(bool(v) for v in fields.values()) * 20
+        score += len(re.findall(r'МАРКА|МОДЕЛЬ|СОБСТВЕННИК|РЕГИСТРАЦ|КАТЕГОРИЯ|ГОД ВЫПУСКА', value.upper())) * 5
+        score += min(len(re.findall(r'[А-Яа-я]{3,}', value)), 50) / 10
+        if score > best_score:
+            best_text, best_score, best_angle = value, score, angle
+        if angle == 0 and score >= 135:
+            break
+    alternate = read(image.rotate(best_angle, expand=True), 11)
+    fields = extract(best_text)
+    for name, value in extract(alternate).items():
+        if not fields[name]:
+            fields[name] = value
+    return fields, best_text + '\n\n--- Дополнительный проход ---\n' + alternate
 
 
 def utcnow():
@@ -51,32 +128,23 @@ def run_one():
             return False
         c.execute("UPDATE recognition_jobs SET status='processing',attempts=attempts+1,started_at=? WHERE id=?", (utcnow(), job['id']))
     start = time.monotonic()
-    working = DATA / ('working-' + str(job['id']) + '.png')
     try:
         if not shutil.which('tesseract'):
             raise RuntimeError('Tesseract не установлен. Установите движок и языки rus/eng; доступен ручной ввод.')
         with Image.open(DATA / job['path']) as image:
-            image = ImageOps.exif_transpose(image).convert('RGB')
-            image.thumbnail((2600, 2600))
-            ImageOps.autocontrast(ImageOps.grayscale(image)).save(working)
-        response = subprocess.run(['tesseract', str(working), 'stdout', '-l', 'rus+eng', '--psm', '6'], capture_output=True, text=True, timeout=120)
-        if response.returncode:
-            raise RuntimeError(response.stderr[-1000:])
-        if not response.stdout.strip():
-            raise RuntimeError('Текст не обнаружен; проверьте качество фото или введите данные вручную')
-        fields = extract(response.stdout)
+            fields, raw_text = recognize(image)
+        if not any(fields.values()):
+            raise RuntimeError('Поля не распознаны; загрузите чёткое фото документа или заполните вручную.')
         with db() as c:
             for name, value in fields.items():
                 c.execute('INSERT INTO recognized_fields(job_id,name,original_value) VALUES(?,?,?)', (job['id'], name, value))
-            c.execute("UPDATE recognition_jobs SET status='completed',raw_text=?,completed_at=?,duration_ms=?,error=NULL WHERE id=?", (response.stdout, utcnow(), (time.monotonic()-start)*1000, job['id']))
+            c.execute("UPDATE recognition_jobs SET status='completed',raw_text=?,completed_at=?,duration_ms=?,error=NULL WHERE id=?", (raw_text, utcnow(), (time.monotonic()-start)*1000, job['id']))
     except Exception as error:
         attempts = job['attempts'] + 1
         # Ошибки окружения не исправляются повторным запуском.
         retry = attempts < 3 and isinstance(error, (TimeoutError, subprocess.TimeoutExpired))
         with db() as c:
             c.execute('UPDATE recognition_jobs SET status=?,error=?,completed_at=?,available_at=? WHERE id=?', ('queued' if retry else 'failed', str(error)[:1500], utcnow(), time.time()+30, job['id']))
-    finally:
-        working.unlink(missing_ok=True)
     return True
 
 

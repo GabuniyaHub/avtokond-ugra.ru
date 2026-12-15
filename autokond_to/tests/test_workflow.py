@@ -147,3 +147,30 @@ def test_manual_inspection_without_document():
         assert len(records) == 1 and records[0]['document_id'] is None
         authenticate(c, 'office', 'office-password-1234')
         assert c.post('/api/inspections/manual', json=data).status_code == 403
+
+
+def test_sts_owner_category_and_zero_in_plate_are_extracted():
+    fields = extract(
+        'Регистрационный знак M5530Y702\n'
+        'Марка, модель ПАЗ 4234-05\nКатегория ТС D/M3\n'
+        'СОБСТВЕННИК (владелец)\nКАРДАКОВ\nKARDAKOV\nВАЛЕРИЙ\nVALERIY\nПЕТРОВИЧ\n'
+        'Республика, край, область\nХанты-Мансийский округ'
+    )
+    assert fields['reg_number'] == 'М553ОУ702'
+    assert fields['owner'] == 'КАРДАКОВ ВАЛЕРИЙ ПЕТРОВИЧ'
+    assert fields['category'] == 'D/M3'
+    assert fields['brand'] == 'ПАЗ'
+    assert fields['model'] == '4234-05'
+
+
+def test_sts_organisation_without_quotes_and_single_category():
+    fields = extract(
+        'Категория ТС (ABCD, прицеп) D\n'
+        'СОБСТВЕННИК (владелец)\n'
+        'КОМИТЕТ ПО УПРАВЛЕНИЮ\nМУНИЦИПАЛЬНЫМ ИМУЩЕСТВОМ\n'
+        'АДМИНИСТРАЦИИ КОНДИНСКОГО\nРАЙОНА\n'
+        'Республика, край, область\nХанты-Мансийский автономный округ'
+    )
+    assert fields['category'] == 'D'
+    assert fields['owner'].endswith('КОНДИНСКОГО РАЙОНА')
+    assert fields['vin'] == ''

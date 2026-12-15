@@ -12,7 +12,7 @@ DATA = Path(os.environ.get('TO_DATA_DIR', './private/autokond-to')).resolve()
 @contextmanager
 def db():
     DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
-    connection = sqlite3.connect(DATA / 'database.sqlite', timeout=15)
+    connection = sqlite3.connect(DATA / 'database.sqlite', timeout=15, uri=True)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA foreign_keys=ON')
     connection.execute('PRAGMA journal_mode=WAL')
@@ -45,6 +45,7 @@ def initialize():
         CREATE TABLE IF NOT EXISTS vehicles(id INTEGER PRIMARY KEY, vin TEXT, reg_number TEXT NOT NULL UNIQUE,
           brand TEXT NOT NULL, model TEXT NOT NULL, category TEXT NOT NULL, owner TEXT NOT NULL,
           year INTEGER, body_number TEXT, chassis_number TEXT);
+        CREATE TABLE IF NOT EXISTS legacy_vehicle_details(legacy_id INTEGER PRIMARY KEY, values_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS documents(id INTEGER PRIMARY KEY, vehicle_id INTEGER REFERENCES vehicles(id),
           uploaded_by INTEGER NOT NULL REFERENCES users(id), sha256 TEXT NOT NULL, path TEXT NOT NULL,
           media_type TEXT NOT NULL, type TEXT, number TEXT, date TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP,

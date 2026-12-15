@@ -1,11 +1,11 @@
 type Profile = {id:number;username:string;roles:string[];csrf:string};
 const $ = <T extends HTMLElement = HTMLElement>(id:string) => document.getElementById(id) as T;
 let profile:Profile, currentDoc:number|null, poll:number|undefined, requestKey:string;
-const labels:Record<string,string> = {vin:'VIN (если указан)',reg_number:'Государственный номер',brand:'Марка',model:'Модель',category:'Категория (например D/M3)',owner:'Собственник',year:'Год выпуска',body_number:'Номер кузова',chassis_number:'Номер шасси'};
+const labels:Record<string,string> = {vin:'VIN (если указан)',reg_number:'Государственный номер',brand:'Марка',model:'Модель',category:'Категория (например D/M3)',owner:'Собственник',body_number:'Номер кузова',chassis_number:'Номер шасси'};
 function notice(text:string){$('notice').textContent=text;}
 async function api(url:string, options:RequestInit={}){const headers=new Headers(options.headers);if(profile)headers.set('x-csrf-token',profile.csrf);if(options.body&&!(options.body instanceof FormData))headers.set('content-type','application/json');const response=await fetch('/api'+url,{...options,headers});const data=await response.json();if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;}
 function row(text:string,button?:string,action?:()=>void){const r=document.createElement('div');r.className='row';const span=document.createElement('span');span.textContent=text;r.append(span);if(button){const b=document.createElement('button');b.textContent=button;b.onclick=action!;r.append(b);}return r;}
-function tab(id:string){if(poll)clearTimeout(poll);for(const n of ['documents','review','history','admin'])$(n).hidden=n!==id;document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(b=>{const active=b.dataset.tab===(id==='review'?'documents':id);b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});$('section-name').textContent=({documents:'Документы',review:'Проверка документа',history:'Транспорт и осмотры',admin:'Управление'} as Record<string,string>)[id];}
+function tab(id:string){if(poll)clearTimeout(poll);for(const n of ['documents','review','history','vehicle-card','admin'])$(n).hidden=n!==id;document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(b=>{const active=b.dataset.tab===(id==='review'?'documents':id==='vehicle-card'?'history':id);b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});$('section-name').textContent=({documents:'Документы',review:'Проверка документа',history:'Транспорт и осмотры','vehicle-card':'Карточка транспорта',admin:'Управление'} as Record<string,string>)[id];}
 let documents:any[]=[], documentFilter='all';
 function renderDocuments(){
  const term=$<HTMLInputElement>('document-search').value.trim().toLowerCase();
@@ -32,7 +32,11 @@ async function history(q=''){
  const [vehicles,inspections]=await Promise.all([api('/vehicles?q='+encodeURIComponent(q)),api('/inspections?q='+encodeURIComponent(q))]);
  const name=(v:any)=>[v.brand,v.model].filter(Boolean).join(' ');
  const badge=(text:string,kind='')=>{const el=document.createElement('span');el.className='badge '+kind;el.textContent=text;return el;};
- registryTable('vehicle-list',['Госномер','Марка и модель','Категория','Собственник','VIN'],vehicles.map((v:any)=>[v.reg_number,name(v),badge(v.category),v.owner,v.vin||'Не указан']));
+ registryTable('vehicle-list',['Госномер','Марка и модель','Категория','Собственник','VIN','Карточка'],vehicles.map((v:any)=>{
+ const link=document.createElement('button');link.textContent='Открыть →';link.setAttribute('aria-label','Открыть карточку '+v.reg_number);link.onclick=()=>safe(()=>openVehicle(String(v.id)));
+ const plate=document.createElement('button');plate.className='vehicle-plate';plate.textContent=v.reg_number;plate.onclick=()=>safe(()=>openVehicle(String(v.id)));
+ return [plate,name(v),badge(v.category),v.owner,v.vin||'Не указан',link];
+ }));
  registryTable('inspection-list',['Дата и время','Транспорт','Собственник','Результат','Пробег','Заключение','Документ'],inspections.map((i:any)=>{
   const date=String(i.datetime).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
   const transport=document.createElement('div');const plate=document.createElement('strong');plate.textContent=i.reg_number;const model=document.createElement('small');model.textContent=name(i);transport.append(plate,model);
@@ -61,3 +65,59 @@ function setupReviewMode(manual:boolean){
  if(checkbox.parentElement?.lastChild)checkbox.parentElement.lastChild.textContent=manual?'Я проверил введённые реквизиты и подтверждаю результаты осмотра':'Я сверил реквизиты с оригиналом и подтверждаю введённые результаты осмотра';
 }
 safe(async()=>{try{await enter();}catch{ $('login').hidden=false; }});
+
+let vehicleCard:any;
+const vehicleLabels:Record<string,string> = {reg_number:'Государственный номер',brand:'Марка',model:'Модель',category:'Категория',owner:'Собственник',vin:'VIN',body_number:'Номер кузова',chassis_number:'Номер шасси'};
+async function openVehicle(id:string){
+ const data=await api('/vehicles/'+encodeURIComponent(id));vehicleCard=data;notice('');tab('vehicle-card');renderVehicle();
+}
+function renderVehicle(){
+ const v=vehicleCard.vehicle;
+ $('vehicle-title').textContent=v.reg_number;
+ $('vehicle-subtitle').textContent=[v.brand,v.model].filter(Boolean).join(' ');
+ $('vehicle-form').hidden=true;$('vehicle-values').hidden=false;$('vehicle-edit').hidden=false;
+ $('vehicle-fields-heading').textContent='Реквизиты транспорта';
+ const list=$('vehicle-values');list.replaceChildren();
+ for(const [key,title] of Object.entries(vehicleLabels)){
+  if(key==='brand'&&v.source==='legacy')continue;
+  const term=document.createElement('dt');term.textContent=title;
+  const value=document.createElement('dd');value.textContent=v[key]||'Не указан';list.append(term,value);
+ }
+ renderVehiclePhoto();
+ registryTable('vehicle-inspections',['Дата и время','Результат','Пробег','Заключение'],vehicleCard.inspections.map((i:any)=>{
+  const date=String(i.datetime).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
+  return [date?`${date[3]}.${date[2]}.${date[1]}, ${date[4]}`:i.datetime,i.result?i.result==='passed'?'Соответствует':'Не соответствует':'Не указан',i.mileage==null?'—':Number(i.mileage).toLocaleString('ru-RU')+' км',i.conclusion||'—'];
+ }));
+}
+function renderVehiclePhoto(){
+ const box=$('vehicle-photo');box.replaceChildren();
+ const empty=()=>{box.replaceChildren();const state=document.createElement('div');state.className='vehicle-photo-empty';const title=document.createElement('strong');title.textContent='Фотография не прикреплена';const text=document.createElement('p');text.textContent=vehicleCard.photo_state==='legacy'?'Запись добавлена в прежнем реестре. Фотография СТС для неё не сохранилась.':'Для этой записи нет доступной фотографии СТС. Документ мог быть не прикреплён или не сохранился.';state.append(title,text);box.append(state);};
+ if(!vehicleCard.photos.length){empty();return;}
+ const frame=document.createElement('button');frame.type='button';frame.className='vehicle-photo-button';frame.setAttribute('aria-label','Увеличить фотографию СТС');
+ const img=document.createElement('img');img.alt='Фотография СТС';img.onerror=empty;frame.append(img);
+ const hint=document.createElement('p');hint.textContent='Нажмите на фото, чтобы увеличить';box.append(frame,hint);
+ let selected=vehicleCard.photos[0];
+ const show=(photo:any)=>{selected=photo;img.src=photo.url;};show(selected);
+ frame.onclick=()=>{$<HTMLImageElement>('photo-large').src=selected.url;$<HTMLDialogElement>('photo-dialog').showModal();};
+ if(vehicleCard.photos.length>1){const select=document.createElement('select');select.setAttribute('aria-label','Выберите фотографию документа');for(const photo of vehicleCard.photos){const option=document.createElement('option');option.value=String(photo.id);option.textContent='Документ № '+photo.id;select.append(option);}select.onchange=()=>show(vehicleCard.photos.find((p:any)=>String(p.id)===select.value));box.append(select);}
+}
+$('photo-close').onclick=()=>$<HTMLDialogElement>('photo-dialog').close();
+$('vehicle-back').onclick=()=>safe(async()=>{tab('history');await history($<HTMLInputElement>('search-form').querySelector<HTMLInputElement>('input')!.value);});
+$('vehicle-edit').onclick=()=>{
+ const v=vehicleCard.vehicle;const fields=$('vehicle-fields');fields.replaceChildren();
+ for(const [name,title] of Object.entries(vehicleLabels)){
+  if(name==='brand'&&v.source==='legacy')continue;
+  const label=document.createElement('label');label.textContent=name==='model'&&v.source==='legacy'?'Марка и модель':title;
+  const input=name==='owner'?document.createElement('textarea'):document.createElement('input');input.name=name;input.value=v[name]||'';input.maxLength=name==='owner'?400:200;input.required=['reg_number','model','category','owner'].includes(name);label.append(input);fields.append(label);
+ }
+ $('vehicle-values').hidden=true;$('vehicle-form').hidden=false;$('vehicle-edit').hidden=true;$('vehicle-error').hidden=true;$('vehicle-fields-heading').textContent='Редактирование реквизитов';fields.querySelector<HTMLInputElement>('input')?.focus();
+};
+$('vehicle-cancel').onclick=renderVehicle;
+$<HTMLFormElement>('vehicle-form').onsubmit=e=>{
+ e.preventDefault();const button=$<HTMLButtonElement>('vehicle-save');button.disabled=true;$('vehicle-error').hidden=true;
+ const values=Object.fromEntries(new FormData(e.target as HTMLFormElement));
+ if(vehicleCard.vehicle.source==='legacy')values.brand=vehicleCard.vehicle.brand||'';
+ api('/vehicles/'+encodeURIComponent(vehicleCard.vehicle.id),{method:'PUT',body:JSON.stringify({version:vehicleCard.version,values})}).then(data=>{vehicleCard=data;renderVehicle();notice('Изменения сохранены');}).catch((error:Error)=>{$('vehicle-error').textContent=error.message;$('vehicle-error').hidden=false;$('vehicle-error').scrollIntoView({block:'nearest'});}).finally(()=>{button.disabled=false;});
+};
+
+export {};

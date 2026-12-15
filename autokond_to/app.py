@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from .db import DATA, audit, db, initialize, password_hash
 from .ocr import FIELDS
 from . import legacy
+from .vehicle_cards import VehicleUpdate, get_card, save_card
 
 
 @asynccontextmanager
@@ -195,8 +196,8 @@ def confirm(doc_id: int | None, data: Confirmation, u=Depends(user)):
         raise HTTPException(422, 'VIN должен содержать 17 латинских букв и цифр')
     if not re.fullmatch(r'[ABCDE]/M[123]', values['category']):
         raise HTTPException(422, 'Категория: например D/M3')
-    if values['year'] and (not values['year'].isdigit() or not 1900 <= int(values['year']) <= datetime.now().year+1):
-        raise HTTPException(422, 'Проверьте год выпуска')
+    # Год исключён из пользовательской формы; прежние значения в БД сохраняем.
+    values['year'] = ''
     try:
         datetime.fromisoformat(data.datetime)
     except ValueError:
@@ -223,7 +224,7 @@ def confirm(doc_id: int | None, data: Confirmation, u=Depends(user)):
         before = c.execute('SELECT * FROM vehicles WHERE reg_number=?', (values['reg_number'],)).fetchone()
         if before and before['vin'] and values['vin'] and before['vin'] != values['vin']:
             raise HTTPException(409, 'У автомобиля с этим госномером другой VIN')
-        c.execute('INSERT INTO vehicles(vin,reg_number,brand,model,category,owner,year,body_number,chassis_number) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(reg_number) DO UPDATE SET vin=excluded.vin,brand=excluded.brand,model=excluded.model,category=excluded.category,owner=excluded.owner,year=excluded.year,body_number=excluded.body_number,chassis_number=excluded.chassis_number', tuple(values[k] or None for k in FIELDS))
+        c.execute('INSERT INTO vehicles(vin,reg_number,brand,model,category,owner,year,body_number,chassis_number) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(reg_number) DO UPDATE SET vin=excluded.vin,brand=excluded.brand,model=excluded.model,category=excluded.category,owner=excluded.owner,body_number=excluded.body_number,chassis_number=excluded.chassis_number', tuple(values[k] or None for k in FIELDS))
         vehicle_id = c.execute('SELECT id FROM vehicles WHERE reg_number=?', (values['reg_number'],)).fetchone()['id']
         c.execute('UPDATE documents SET vehicle_id=? WHERE id=?', (vehicle_id, doc_id))
         inspection_id = c.execute('INSERT INTO inspections(vehicle_id,document_id,mechanic_id,datetime,mileage,result,remarks,conclusion,request_key,request_hash) VALUES(?,?,?,?,?,?,?,?,?,?)', (vehicle_id, doc_id, u['id'], data.datetime, data.mileage, data.result, data.remarks, data.conclusion, data.request_key, digest)).lastrowid
@@ -249,6 +250,18 @@ def vehicles(q: str = '', u=Depends(user)):
         current = [dict(r, source='current') for r in c.execute('SELECT * FROM vehicles WHERE reg_number LIKE ? OR vin LIKE ? OR owner LIKE ? ORDER BY id DESC LIMIT 200', ('%'+q+'%',)*3)]
     numbers = {v['reg_number'].replace(' ', '').upper() for v in current}
     return (current + [v for v in legacy.vehicles(q) if v['reg_number'].replace(' ', '').upper() not in numbers])[:200]
+
+
+@app.get('/api/vehicles/{identity}')
+def vehicle_card(identity: str, u=Depends(user)):
+    return get_card(identity, u)
+
+
+@app.put('/api/vehicles/{identity}')
+def update_vehicle_card(identity: str, data: VehicleUpdate, u=Depends(user)):
+    if not set(u['roles'].split(',')) & {'manager', 'mechanic'}:
+        raise HTTPException(403, 'Недостаточно прав')
+    return save_card(identity, data, u)
 
 
 @app.get('/api/inspections')

@@ -6,6 +6,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from .db import DATA
+from .legacy import database_path
 
 
 def backup(destination):
@@ -16,10 +17,23 @@ def backup(destination):
     target = destination / ('autokond-' + datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-%f') + '.tar.gz')
     with tempfile.TemporaryDirectory() as temp:
         copy = Path(temp)/'database.sqlite'
-        with sqlite3.connect(DATA/'database.sqlite') as source, sqlite3.connect(copy) as output:
-            source.backup(output)
+        legacy_path = database_path()
+        legacy_copy = Path(temp)/'legacy-database.sqlite'
+        # Резервируем запись в обе базы, чтобы реквизиты и дополнения попали
+        # в одну согласованную копию. Сами снимки читаются отдельными соединениями.
+        with sqlite3.connect(DATA/'database.sqlite', uri=True, timeout=15) as lock:
+            if legacy_path.exists():
+                lock.execute('ATTACH DATABASE ? AS registry', (legacy_path.resolve().as_uri()+'?mode=rw',))
+            lock.execute('BEGIN IMMEDIATE')
+            with sqlite3.connect(DATA/'database.sqlite') as source, sqlite3.connect(copy) as output:
+                source.backup(output)
+            if legacy_path.exists():
+                with sqlite3.connect(legacy_path.resolve().as_uri()+'?mode=ro', uri=True) as source, sqlite3.connect(legacy_copy) as output:
+                    source.backup(output)
         with tarfile.open(target, 'w:gz') as archive:
             archive.add(copy, arcname='database.sqlite')
+            if legacy_copy.exists():
+                archive.add(legacy_copy, arcname='legacy-database.sqlite')
             with sqlite3.connect(copy) as connection:
                 for (path,) in connection.execute('SELECT path FROM documents'):
                     archive.add(DATA/path, arcname=path)
