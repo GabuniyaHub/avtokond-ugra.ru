@@ -76,7 +76,7 @@ def validate(values):
     result['vin'] = result['vin'].upper()
     if result['vin'] and not re.fullmatch(r'[A-HJ-NPR-Z0-9]{17}', result['vin']):
         raise HTTPException(422, 'VIN должен содержать 17 латинских букв и цифр')
-    if not re.fullmatch(r'[ABCDE](?:/M[123])?', result['category']):
+    if not re.fullmatch(r'(?:[ABCDE](?:/M[123])?|M[123])', result['category']):
         raise HTTPException(422, 'Категория: например D или D/M3')
     return result
 

@@ -94,6 +94,11 @@ def test_legacy_edit_updates_registry_and_keeps_dates(tmp_path, monkeypatch):
             assert restored.execute('SELECT owner FROM buses WHERE id=91').fetchone()[0] == values['owner']
         with sqlite3.connect(tmp_path/'restore'/'database.sqlite') as restored:
             assert restored.execute('SELECT count(*) FROM legacy_vehicle_details').fetchone()[0] == 2
+        values['category'] = 'M2'  # Такая категория есть в прежнем реестре.
+        changed = client.put(url, json={'version': updated['version'], 'values': values})
+        assert changed.status_code == 200, changed.text
+        updated = changed.json()
+        assert updated['vehicle']['category'] == 'M2'
         # Конфликт номера не должен частично записать данные.
         with db() as c:
             c.execute("INSERT INTO vehicles(reg_number,brand,model,category,owner) VALUES('Е111РН186','ПАЗ','4234','D/M3','Владелец')")
