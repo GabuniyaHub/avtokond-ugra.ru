@@ -40,7 +40,7 @@ def read(image, psm, lang='eng', tsv=False):
 
 def plate_regions(image, table):
     words = [dict(x=int(w['left']), y=int(w['top']), w=int(w['width']), h=int(w['height']), text=w['text'])
-             for w in csv.DictReader(io.StringIO(table), delimiter='\t') if w.get('text','').strip() and int(w['height']) > 0]
+             for w in csv.DictReader(io.StringIO(table), delimiter='\t',quoting=csv.QUOTE_NONE) if w.get('text','').strip() and int(w['height']) > 0]
     anchors = [w for w in words if re.search(r'ГОСУДАРСТВ|РЕГИСТРАЦ|ЗНАК', w['text'].upper())]
     regions = []
     for anchor in anchors:

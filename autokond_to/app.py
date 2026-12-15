@@ -17,7 +17,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from .db import DATA, audit, db, initialize, password_hash
 from .ocr import FIELDS
-from . import legacy
+from . import legacy, scheduling
 from .document_images import image_rows, public_images
 from .vehicle_cards import VehicleUpdate, get_card, save_card
 
@@ -211,10 +211,10 @@ class Confirmation(BaseModel):
     request_key: str = Field(min_length=16, max_length=100)
     values: dict[str, str]
     datetime: str
-    mileage: int = Field(ge=0, le=10000000)
-    result: str
+    mileage: int | None = Field(default=None, ge=0, le=10000000)
+    result: str | None = None
     remarks: str = Field(default='', max_length=4000)
-    conclusion: str = Field(min_length=1, max_length=4000)
+    conclusion: str | None = Field(default=None, max_length=4000)
 
 
 @app.post('/api/documents/{doc_id}/confirm')
@@ -222,30 +222,28 @@ def confirm(doc_id: int | None, data: Confirmation, u=Depends(user)):
     require(u, 'mechanic')
     values = {name: data.values.get(name, '').strip() for name in FIELDS}
     for name in ('reg_number', 'brand', 'model', 'category', 'owner'):
-        if not values[name] or len(values[name]) > 200:
-            raise HTTPException(422, 'Заполните поле: ' + name)
+        if not values[name] or len(values[name]) > (400 if name == 'owner' else 200):
+            raise HTTPException(422, 'Заполните поле: ' + {'reg_number':'Госномер','brand':'Марка','model':'Модель','category':'Категория','owner':'Собственник'}[name])
     values['reg_number'] = values['reg_number'].upper().replace(' ', '')
     if not re.fullmatch(r'[АВЕКМНОРСТУХ]\d{3}[АВЕКМНОРСТУХ]{2}\d{2,3}', values['reg_number']):
         raise HTTPException(422, 'Госномер: например А123ВС72, кириллицей')
+    values['vin']=values['vin'].upper()
     if values['vin'] and not re.fullmatch(r'[A-HJ-NPR-Z0-9]{17}', values['vin']):
         raise HTTPException(422, 'VIN должен содержать 17 латинских букв и цифр')
-    if not re.fullmatch(r'[ABCDE]/M[123]', values['category']):
+    if not re.fullmatch(r'(?:[ABCDE](?:/M[123])?|M[123])', values['category']):
         raise HTTPException(422, 'Категория: например D/M3')
     # Год исключён из пользовательской формы; прежние значения в БД сохраняем.
     values['year'] = ''
-    try:
-        datetime.fromisoformat(data.datetime)
-    except ValueError:
-        raise HTTPException(422, 'Некорректная дата осмотра')
-    if data.result not in ('passed', 'failed'):
-        raise HTTPException(422, 'Выберите результат осмотра')
+    if data.result not in (None, '', 'passed', 'failed'):
+        raise HTTPException(422, 'Выберите допустимый результат осмотра')
     digest = hashlib.sha256(json.dumps(data.model_dump(), sort_keys=True).encode()).hexdigest()
     with db() as c:
+        attached = scheduling.attach_registry(c)
         c.execute('BEGIN IMMEDIATE')
         if doc_id is not None:
             document(c, doc_id, u)
         allowed_categories = json.loads(c.execute("SELECT values_json FROM dictionaries WHERE name='categories'").fetchone()[0])
-        if values['category'] not in allowed_categories:
+        if values['category'] not in allowed_categories and values['category'] not in ('A','B','C','D','E','M1','M2','M3'):
             raise HTTPException(422, 'Категория отсутствует в справочнике. Обратитесь к ответственному сотруднику')
         existing = c.execute('SELECT * FROM inspections WHERE request_key=?', (data.request_key,)).fetchone()
         if existing:
@@ -256,13 +254,17 @@ def confirm(doc_id: int | None, data: Confirmation, u=Depends(user)):
             raise HTTPException(409, 'Этот документ уже подтверждён')
         if c.execute("SELECT 1 FROM recognition_jobs WHERE document_id=? AND status IN ('queued','processing')", (doc_id,)).fetchone():
             raise HTTPException(409, 'Дождитесь завершения распознавания')
+        requested = scheduling.validate_requested(data.datetime)
+        offered = scheduling.suggestion(c, requested.date().isoformat(), attached)
+        if offered['datetime'] != requested.isoformat(timespec='minutes'):
+            raise HTTPException(409, {'message':'Это время уже занято или доступно более раннее место. Проверьте предложенное время и сохраните запись заново.', 'appointment':offered})
         before = c.execute('SELECT * FROM vehicles WHERE reg_number=?', (values['reg_number'],)).fetchone()
         if before and before['vin'] and values['vin'] and before['vin'] != values['vin']:
             raise HTTPException(409, 'У автомобиля с этим госномером другой VIN')
-        c.execute('INSERT INTO vehicles(vin,reg_number,brand,model,category,owner,year,body_number,chassis_number) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(reg_number) DO UPDATE SET vin=excluded.vin,brand=excluded.brand,model=excluded.model,category=excluded.category,owner=excluded.owner,body_number=excluded.body_number,chassis_number=excluded.chassis_number', tuple(values[k] or None for k in FIELDS))
+        c.execute('INSERT INTO vehicles(vin,reg_number,brand,model,category,owner,year,body_number,chassis_number) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(reg_number) DO UPDATE SET vin=COALESCE(excluded.vin,vehicles.vin),brand=excluded.brand,model=excluded.model,category=excluded.category,owner=excluded.owner', tuple(values[k] or None for k in FIELDS))
         vehicle_id = c.execute('SELECT id FROM vehicles WHERE reg_number=?', (values['reg_number'],)).fetchone()['id']
         c.execute('UPDATE documents SET vehicle_id=? WHERE id=?', (vehicle_id, doc_id))
-        inspection_id = c.execute('INSERT INTO inspections(vehicle_id,document_id,mechanic_id,datetime,mileage,result,remarks,conclusion,request_key,request_hash) VALUES(?,?,?,?,?,?,?,?,?,?)', (vehicle_id, doc_id, u['id'], data.datetime, data.mileage, data.result, data.remarks, data.conclusion, data.request_key, digest)).lastrowid
+        inspection_id = c.execute('INSERT INTO inspections(vehicle_id,document_id,mechanic_id,datetime,mileage,result,remarks,conclusion,status,confirmed_at,request_key,request_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', (vehicle_id, doc_id, u['id'], offered['datetime'], data.mileage, data.result or None, data.remarks, data.conclusion or None, 'confirmed' if data.result else 'scheduled', datetime.now().isoformat() if data.result else None, data.request_key, digest)).lastrowid
         job = c.execute('SELECT id FROM recognition_jobs WHERE document_id=? ORDER BY id DESC LIMIT 1', (doc_id,)).fetchone()
         if job:
             for name, value in values.items():
@@ -270,8 +272,14 @@ def confirm(doc_id: int | None, data: Confirmation, u=Depends(user)):
                     c.execute('INSERT INTO recognized_fields(job_id,name,original_value) VALUES(?,?,NULL)', (job['id'], name))
                 c.execute('UPDATE recognized_fields SET verified_value=?,status=\'verified\',verified_by=?,verified_at=CURRENT_TIMESTAMP WHERE job_id=? AND name=?', (value, u['id'], job['id'], name))
         audit(c, u['id'], 'vehicles', vehicle_id, 'upsert', dict(before) if before else None, values)
-        audit(c, u['id'], 'inspections', inspection_id, 'confirm', after=data.model_dump())
+        audit(c, u['id'], 'inspections', inspection_id, 'confirm' if data.result else 'schedule', after=data.model_dump())
     return {'id': inspection_id, 'duplicate': False}
+
+
+@app.get('/api/schedule')
+def schedule(date: str | None = None, u=Depends(user)):
+    with db() as c:
+        return scheduling.suggestion(c, date)
 
 
 @app.post('/api/inspections/manual')

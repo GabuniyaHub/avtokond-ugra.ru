@@ -65,8 +65,8 @@ def initialize():
           verified_by INTEGER REFERENCES users(id), verified_at TEXT);
         CREATE TABLE IF NOT EXISTS inspections(id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
           document_id INTEGER UNIQUE REFERENCES documents(id), mechanic_id INTEGER NOT NULL REFERENCES users(id),
-          datetime TEXT NOT NULL, mileage INTEGER NOT NULL, result TEXT NOT NULL, remarks TEXT NOT NULL,
-          conclusion TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'confirmed', confirmed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          datetime TEXT NOT NULL, mileage INTEGER, result TEXT, remarks TEXT NOT NULL,
+          conclusion TEXT, status TEXT NOT NULL DEFAULT 'scheduled', confirmed_at TEXT,
           request_key TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS audit_log(id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), entity TEXT NOT NULL,
           entity_id INTEGER NOT NULL, action TEXT NOT NULL, before_json TEXT, after_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -75,24 +75,31 @@ def initialize():
         if not any(row['name'] == 'warnings' for row in c.execute('PRAGMA table_info(recognition_jobs)')):
             c.execute("ALTER TABLE recognition_jobs ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]'")
         columns = c.execute('PRAGMA table_info(inspections)').fetchall()
-        if any(r['name'] == 'document_id' and r['notnull'] for r in columns):
-            backup = DATA / 'before-manual-inspections.sqlite'
+        nullable = {'document_id','mileage','result','conclusion','confirmed_at'}
+        if any(row['name'] in nullable and row['notnull'] for row in columns):
+            c.commit()
+            backup = DATA / 'before-optional-inspections.sqlite'
             if not backup.exists():
-                with sqlite3.connect(backup) as target:
-                    c.backup(target)
+                with sqlite3.connect(backup) as target:c.backup(target)
                 backup.chmod(0o600)
             schema = c.execute("SELECT sql FROM sqlite_master WHERE name='inspections'").fetchone()[0]
-            schema = schema.replace('inspections', 'inspections_manual_migration', 1).replace('document_id INTEGER NOT NULL UNIQUE', 'document_id INTEGER UNIQUE')
+            schema = schema.replace('inspections','inspections_optional_migration',1)
+            for old,new in (('document_id INTEGER NOT NULL UNIQUE','document_id INTEGER UNIQUE'),
+                            ('mileage INTEGER NOT NULL','mileage INTEGER'),('result TEXT NOT NULL','result TEXT'),
+                            ('conclusion TEXT NOT NULL','conclusion TEXT'),
+                            ('confirmed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP','confirmed_at TEXT')):
+                schema=schema.replace(old,new)
             c.execute('BEGIN IMMEDIATE')
             c.execute(schema)
-            c.execute('INSERT INTO inspections_manual_migration SELECT * FROM inspections')
+            c.execute('INSERT INTO inspections_optional_migration SELECT * FROM inspections')
             c.execute('DROP TABLE inspections')
-            c.execute('ALTER TABLE inspections_manual_migration RENAME TO inspections')
+            c.execute('ALTER TABLE inspections_optional_migration RENAME TO inspections')
             c.commit()
         c.execute('INSERT OR IGNORE INTO model_versions(version,config) VALUES(?,?)',
                   ('tesseract-baseline-v1', json.dumps({'engine': 'tesseract', 'languages': 'rus+eng', 'psm': 6})))
         c.execute('INSERT OR IGNORE INTO model_versions(version,config) VALUES(?,?)',
                   ('local-sts-two-sides-v2', json.dumps({'engine':'tesseract','languages':'rus+eng','plate':'anchored-line-consensus','max_images':2})))
+        c.execute('INSERT OR IGNORE INTO model_versions(version,config) VALUES(?,?)', ('local-sts-fields-v3',json.dumps({'engine':'tesseract','max_images':2,'vin':'anchored-line-consensus','owner':'anchored-block'})))
         c.execute('INSERT OR IGNORE INTO dictionaries VALUES(?,?)', ('categories', json.dumps(['B/M1', 'B/M2', 'D/M2', 'D/M3'])))
         username, password = os.environ.get('TO_ADMIN_USER'), os.environ.get('TO_ADMIN_PASSWORD')
         if username and password and not c.execute('SELECT 1 FROM users LIMIT 1').fetchone():

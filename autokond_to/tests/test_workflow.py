@@ -1,10 +1,5 @@
 import io
 import os
-import tempfile
-
-os.environ['TO_DATA_DIR'] = tempfile.mkdtemp(prefix='autokond-test-')
-os.environ['TO_ADMIN_USER'] = 'manager'
-os.environ['TO_ADMIN_PASSWORD'] = 'test-password-12345'
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -40,7 +35,7 @@ def test_full_workflow_and_permissions():
         # Эмуляция сбоя OCR; ручное подтверждение должно оставаться работоспособным.
         with db() as connection:
             connection.execute("UPDATE recognition_jobs SET status='failed',error='test' WHERE document_id=?", (identity,))
-        data = {'request_key': 'test-confirm-key-123456', 'values': {'brand': 'ГАЗ', 'model': '322132', 'category': 'B/M2', 'reg_number': 'А709УР86', 'owner': 'МКУ Служба'}, 'datetime': '2026-12-03T09:00', 'mileage': 100000, 'result': 'passed', 'remarks': '', 'conclusion': 'Проверено механиком'}
+        data = {'request_key': 'test-confirm-key-123456', 'values': {'brand': 'ГАЗ', 'model': '322132', 'category': 'B/M2', 'reg_number': 'А709УР86', 'owner': 'МКУ Служба'}, 'datetime': '2026-12-03T08:00', 'mileage': 100000, 'result': 'passed', 'remarks': '', 'conclusion': 'Проверено механиком'}
         r = c.post(f'/api/documents/{identity}/confirm', json=data)
         assert r.status_code == 200, r.text
         assert c.post(f'/api/documents/{identity}/confirm', json=data).json()['duplicate'] is True
@@ -138,7 +133,7 @@ def test_manual_inspection_without_document():
     with TestClient(app) as c:
         authenticate(c)
         before = len(c.get('/api/documents').json())
-        data = {'request_key': 'manual-inspection-key-123456', 'values': {'brand': 'ПАЗ', 'model': '32054', 'category': 'D/M3', 'reg_number': 'А123ВС72', 'owner': 'ООО Пример'}, 'datetime': '2026-12-06T09:00', 'mileage': 12500, 'result': 'passed', 'remarks': '', 'conclusion': 'Проверено'}
+        data = {'request_key': 'manual-inspection-key-123456', 'values': {'brand': 'ПАЗ', 'model': '32054', 'category': 'D/M3', 'reg_number': 'А123ВС72', 'owner': 'ООО Пример'}, 'datetime': '2026-12-10T08:00', 'mileage': 12500, 'result': 'passed', 'remarks': '', 'conclusion': 'Проверено'}
         response = c.post('/api/inspections/manual', json=data)
         assert response.status_code == 200, response.text
         assert c.post('/api/inspections/manual', json=data).json()['duplicate'] is True

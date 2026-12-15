@@ -11,7 +11,7 @@ from . import legacy
 from .db import DATA, audit, db
 from .document_images import image_rows, public_images
 
-EDITABLE = ('reg_number', 'brand', 'model', 'category', 'owner', 'vin', 'body_number', 'chassis_number')
+EDITABLE = ('reg_number', 'brand', 'model', 'category', 'owner', 'vin')
 
 
 class VehicleUpdate(BaseModel):
@@ -63,7 +63,7 @@ def get_card(identity, u):
 
 
 def validate(values):
-    if set(values) - set(EDITABLE):
+    if set(values) - set(EDITABLE) - {'body_number','chassis_number'}:
         raise HTTPException(422, 'В форме есть неизвестное поле')
     result = {k: values.get(k, '').strip() for k in EDITABLE}
     for key in ('reg_number', 'model', 'category', 'owner'):
@@ -110,7 +110,8 @@ def save_card(identity, data, u):
             for bus_id in ids:
                 c.execute('UPDATE registry.buses SET model=?,category=?,owner=?,reg_number=? WHERE id=?',
                           (values['model'], values['category'], values['owner'], normalized, bus_id))
-                extra = {k: values[k] for k in ('brand', 'vin', 'body_number', 'chassis_number')}
+                extra = {k: values[k] for k in ('brand','vin')}
+                extra.update({k:before.get(k,'') for k in ('body_number','chassis_number')})
                 c.execute('INSERT INTO legacy_vehicle_details VALUES(?,?) ON CONFLICT(legacy_id) DO UPDATE SET values_json=excluded.values_json',
                           (bus_id, json.dumps(extra, ensure_ascii=False)))
             audit(c, u['id'], 'legacy_vehicles', int(identity[7:]), 'update', {k: before.get(k) for k in EDITABLE}, values)

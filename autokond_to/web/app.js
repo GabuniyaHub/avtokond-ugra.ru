@@ -1,11 +1,14 @@
 const $ = (id) => document.getElementById(id);
 let profile, currentDoc, poll, requestKey;
-const labels = { vin: 'VIN (если указан)', reg_number: 'Государственный номер', brand: 'Марка', model: 'Модель', category: 'Категория (например D/M3)', owner: 'Собственник', body_number: 'Номер кузова', chassis_number: 'Номер шасси' };
+const labels = { vin: 'VIN (если указан)', reg_number: 'Государственный номер', brand: 'Марка', model: 'Модель', category: 'Категория (например D/M3)', owner: 'Собственник' };
 function notice(text) { $('notice').textContent = text; }
 async function api(url, options = {}) { const headers = new Headers(options.headers); if (profile)
     headers.set('x-csrf-token', profile.csrf); if (options.body && !(options.body instanceof FormData))
-    headers.set('content-type', 'application/json'); const response = await fetch('/api' + url, { ...options, headers }); const data = await response.json(); if (!response.ok)
-    throw Error(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)); return data; }
+    headers.set('content-type', 'application/json'); const response = await fetch('/api' + url, { ...options, headers }); const data = await response.json(); if (!response.ok) {
+    const error = new Error(typeof data.detail === 'string' ? data.detail : data.detail?.message || 'Проверьте заполненные поля');
+    Object.assign(error, { status: response.status, detail: data.detail });
+    throw error;
+} return data; }
 function row(text, button, action) { const r = document.createElement('div'); r.className = 'row'; const span = document.createElement('span'); span.textContent = text; r.append(span); if (button) {
     const b = document.createElement('button');
     b.textContent = button;
@@ -67,25 +70,28 @@ async function safe(action) { try {
 catch (e) {
     notice(e.message);
 } }
-async function open(id) { currentDoc = id; requestKey = crypto.randomUUID(); tab('review'); $('doc-number').textContent = String(id); if (id !== null)
+async function open(id) { reviewReady = false; scheduleReady = false; updateSaveButton(); currentDoc = id; requestKey = crypto.randomUUID(); tab('review'); $('doc-number').textContent = String(id); if (id !== null)
     $('original').src = `/api/documents/${id}/original`; $('confirm-form').querySelectorAll('input,textarea,select').forEach(e => e.disabled = false); $('confirm-form').reset(); $('fields').replaceChildren(); for (const [name, title] of Object.entries(labels)) {
     const label = document.createElement('label');
     label.textContent = title;
     const input = document.createElement('input');
     input.name = name;
     input.required = ['reg_number', 'brand', 'model', 'category', 'owner'].includes(name);
-    input.maxLength = 200;
+    input.maxLength = name === 'owner' ? 400 : 200;
+    input.oninput = () => { input.dataset.edited = '1'; };
     label.append(input);
     $('fields').append(label);
-} setupReviewMode(id === null); await state(true); }
+} setupReviewMode(id === null); await state(true); await loadSchedule(); }
 async function state(fill = false) { if (currentDoc === null) {
     $("job-state").textContent = "Ручной ввод — документ не требуется";
-    $("confirm-button").disabled = !profile.roles.includes("mechanic");
+    reviewReady = profile.roles.includes("mechanic");
+    updateSaveButton();
     return;
-} const data = await api(`/documents/${currentDoc}/recognition`); renderReviewImages(data.images || []); const j = data.job; const busy = j && ['queued', 'processing'].includes(j.status); $('job-state').textContent = (j ? { queued: 'Ожидание обработчика', processing: 'Распознавание', completed: 'Черновик готов — сверьте каждое поле', failed: 'Распознавание не удалось. Доступен ручной ввод.' }[j.status] : 'Ручной ввод') + (j?.error ? ' · ' + j.error : '') + (data.warnings?.length ? ' · ' + data.warnings.join(' ') : '') + (data.inspection_id ? ' · Осмотр уже подтверждён № ' + data.inspection_id : ''); $('raw-text').textContent = j?.raw_text || 'Текст пока отсутствует'; $('retry').disabled = busy || !!data.inspection_id; $('retry').hidden = !profile.roles.includes('mechanic'); $('confirm-button').disabled = busy || !!data.inspection_id || !profile.roles.includes('mechanic'); if (fill || !busy && $('fields').dataset.pending === '1') {
+} const requestedDoc = currentDoc; const data = await api(`/documents/${requestedDoc}/recognition`); if (currentDoc !== requestedDoc)
+    return; renderReviewImages(data.images || []); const j = data.job; const busy = j && ['queued', 'processing'].includes(j.status); $('job-state').textContent = (j ? { queued: 'Ожидание обработчика', processing: 'Распознавание', completed: 'Черновик готов — сверьте каждое поле', failed: 'Распознавание не удалось. Доступен ручной ввод.' }[j.status] : 'Ручной ввод') + (j?.error ? ' · ' + j.error : '') + (data.warnings?.length ? ' · ' + data.warnings.join(' ') : '') + (data.inspection_id ? ' · Запись уже сохранена № ' + data.inspection_id : ''); $('raw-text').textContent = j?.raw_text || 'Текст пока отсутствует'; $('retry').disabled = busy || !!data.inspection_id; $('retry').hidden = !profile.roles.includes('mechanic'); reviewReady = !busy && !data.inspection_id && profile.roles.includes('mechanic'); updateSaveButton(); if (fill || !busy && $('fields').dataset.pending === '1') {
     for (const field of data.fields) {
         const input = $('confirm-form').elements.namedItem(field.name);
-        if (input)
+        if (input && !input.dataset.edited)
             input.value = field.verified_value ?? field.original_value ?? '';
     }
 } $('fields').dataset.pending = busy ? '1' : '0'; if (busy)
@@ -102,13 +108,73 @@ finally {
 } }); };
 $('refresh').onclick = () => safe(refresh);
 $('back').onclick = () => safe(async () => { tab('documents'); await refresh(); });
-$('retry').onclick = () => safe(async () => { await api(`/documents/${currentDoc}/retry`, { method: 'POST' }); await state(); });
-$('confirm-form').onsubmit = e => { e.preventDefault(); safe(async () => { const f = new FormData(e.target); const values = Object.fromEntries(Object.keys(labels).map(k => [k, String(f.get(k) || '')])); const body = { request_key: requestKey, values, datetime: f.get('datetime'), mileage: Number(f.get('mileage')), result: f.get('result'), remarks: f.get('remarks'), conclusion: f.get('conclusion') }; const result = await api(currentDoc === null ? "/inspections/manual" : `/documents/${currentDoc}/confirm`, { method: 'POST', body: JSON.stringify(body) }); notice('Осмотр № ' + result.id + ' подтверждён и сохранён'); if (currentDoc === null) {
-    tab("history");
-    await history();
+$('retry').onclick = () => safe(async () => { await api(`/documents/${currentDoc}/retry`, { method: 'POST' }); $('fields').querySelectorAll('input').forEach(input => { if (!input.value.trim())
+    delete input.dataset.edited; }); await state(true); });
+$('confirm-form').onsubmit = e => {
+    e.preventDefault();
+    safe(async () => {
+        const form = e.target;
+        const f = new FormData(form);
+        const values = Object.fromEntries(Object.keys(labels).map(k => [k, String(f.get(k) || '')]));
+        const body = { request_key: requestKey, values, datetime: f.get('datetime'), result: f.get('result') || null, remarks: f.get('remarks') || '', conclusion: f.get('conclusion') || null };
+        $('confirm-button').disabled = true;
+        try {
+            const result = await api(currentDoc === null ? '/inspections/manual' : `/documents/${currentDoc}/confirm`, { method: 'POST', body: JSON.stringify(body) });
+            notice('Запись № ' + result.id + ' сохранена');
+            if (currentDoc === null) {
+                tab('history');
+                await history();
+            }
+            else
+                await state();
+        }
+        catch (error) {
+            const detail = error.detail;
+            if (detail?.appointment) {
+                applyAppointment(detail.appointment);
+                requestKey = crypto.randomUUID();
+            }
+            throw error;
+        }
+        finally {
+            updateSaveButton();
+        }
+    });
+};
+let reviewReady = false, scheduleReady = false, scheduleGeneration = 0;
+function updateSaveButton() { $('confirm-button').disabled = !reviewReady || !scheduleReady; }
+function applyAppointment(data) {
+    $('schedule-date').min = data.today;
+    $('schedule-date').value = data.date;
+    $('schedule-time').value = data.time;
+    $('confirm-form').elements.namedItem('datetime').value = data.datetime;
+    $('schedule-info').textContent = (data.moved ? 'На выбранную дату свободного времени нет. Предложен следующий четверг. ' : '') + 'Свободных мест в этот день: ' + data.free_slots + ' из ' + data.capacity + '. Время назначается по порядку.';
+    $('schedule-error').hidden = true;
+    scheduleReady = true;
+    updateSaveButton();
 }
-else
-    await state(); }); };
+async function loadSchedule(date) {
+    const generation = ++scheduleGeneration;
+    scheduleReady = false;
+    updateSaveButton();
+    $('schedule-info').textContent = 'Проверяем свободное время…';
+    $('schedule-error').hidden = true;
+    try {
+        const data = await api('/schedule' + (date ? '?date=' + encodeURIComponent(date) : ''));
+        if (generation === scheduleGeneration)
+            applyAppointment(data);
+    }
+    catch (error) {
+        if (generation === scheduleGeneration) {
+            $('schedule-info').textContent = '';
+            $('schedule-error').textContent = error.message;
+            $('schedule-error').hidden = false;
+        }
+        throw error;
+    }
+}
+$('schedule-date').onchange = () => safe(() => loadSchedule($('schedule-date').value));
+$('schedule-refresh').onclick = () => safe(() => loadSchedule($('schedule-date').value));
 async function history(q = '') {
     const [vehicles, inspections] = await Promise.all([api('/vehicles?q=' + encodeURIComponent(q)), api('/inspections?q=' + encodeURIComponent(q))]);
     const name = (v) => [v.brand, v.model].filter(Boolean).join(' ');
@@ -124,7 +190,7 @@ async function history(q = '') {
         plate.onclick = () => safe(() => openVehicle(String(v.id)));
         return [plate, name(v), badge(v.category), v.owner, v.vin || 'Не указан', link];
     }));
-    registryTable('inspection-list', ['Дата и время', 'Транспорт', 'Собственник', 'Результат', 'Пробег', 'Заключение', 'Документ'], inspections.map((i) => {
+    registryTable('inspection-list', ['Дата и время', 'Транспорт', 'Собственник', 'Результат', 'Заключение', 'Документ'], inspections.map((i) => {
         const date = String(i.datetime).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
         const transport = document.createElement('div');
         const plate = document.createElement('strong');
@@ -136,8 +202,8 @@ async function history(q = '') {
         action.textContent = 'Открыть →';
         action.onclick = () => safe(() => open(i.document_id));
         return [date ? `${date[3]}.${date[2]}.${date[1]}, ${date[4]}` : i.datetime, transport, i.owner,
-            i.source === 'legacy' ? badge('Не указан') : badge(i.result === 'passed' ? 'Соответствует' : 'Не соответствует', i.result === 'passed' ? 'confirmed' : 'failed'),
-            i.mileage == null ? '—' : Number(i.mileage).toLocaleString('ru-RU') + ' км', i.conclusion || '—', i.document_id ? action : 'Не прикреплён'];
+            !i.result ? badge(i.status === 'scheduled' ? 'Запланировано' : 'Не указан') : badge(i.result === 'passed' ? 'Соответствует' : 'Не соответствует', i.result === 'passed' ? 'confirmed' : 'failed'),
+            i.conclusion || '—', i.document_id ? action : 'Не прикреплён'];
     }));
 }
 function registryTable(id, headers, rows) {
@@ -225,7 +291,7 @@ function setupReviewMode(manual) {
     $('doc-number').textContent = manual ? '— ручной ввод' : String(currentDoc);
     const checkbox = document.querySelector('#confirm-form input[type=checkbox]');
     if (checkbox.parentElement?.lastChild)
-        checkbox.parentElement.lastChild.textContent = manual ? 'Я проверил введённые реквизиты и подтверждаю результаты осмотра' : 'Я сверил реквизиты с оригиналом и подтверждаю введённые результаты осмотра';
+        checkbox.parentElement.lastChild.textContent = manual ? 'Я проверил введённые реквизиты' : 'Я сверил реквизиты с фотографиями СТС';
 }
 safe(async () => { try {
     await enter();
@@ -234,7 +300,7 @@ catch {
     $('login').hidden = false;
 } });
 let vehicleCard;
-const vehicleLabels = { reg_number: 'Государственный номер', brand: 'Марка', model: 'Модель', category: 'Категория', owner: 'Собственник', vin: 'VIN', body_number: 'Номер кузова', chassis_number: 'Номер шасси' };
+const vehicleLabels = { reg_number: 'Государственный номер', brand: 'Марка', model: 'Модель', category: 'Категория', owner: 'Собственник', vin: 'VIN' };
 async function openVehicle(id) {
     const data = await api('/vehicles/' + encodeURIComponent(id));
     vehicleCard = data;
@@ -262,9 +328,9 @@ function renderVehicle() {
         list.append(term, value);
     }
     renderVehiclePhoto();
-    registryTable('vehicle-inspections', ['Дата и время', 'Результат', 'Пробег', 'Заключение'], vehicleCard.inspections.map((i) => {
+    registryTable('vehicle-inspections', ['Дата и время', 'Результат', 'Заключение'], vehicleCard.inspections.map((i) => {
         const date = String(i.datetime).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
-        return [date ? `${date[3]}.${date[2]}.${date[1]}, ${date[4]}` : i.datetime, i.result ? i.result === 'passed' ? 'Соответствует' : 'Не соответствует' : 'Не указан', i.mileage == null ? '—' : Number(i.mileage).toLocaleString('ru-RU') + ' км', i.conclusion || '—'];
+        return [date ? `${date[3]}.${date[2]}.${date[1]}, ${date[4]}` : i.datetime, i.result ? i.result === 'passed' ? 'Соответствует' : 'Не соответствует' : 'Не указан', i.conclusion || '—'];
     }));
 }
 function renderVehiclePhoto() {

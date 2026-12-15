@@ -1,9 +1,9 @@
 type Profile = {id:number;username:string;roles:string[];csrf:string};
 const $ = <T extends HTMLElement = HTMLElement>(id:string) => document.getElementById(id) as T;
 let profile:Profile, currentDoc:number|null, poll:number|undefined, requestKey:string;
-const labels:Record<string,string> = {vin:'VIN (если указан)',reg_number:'Государственный номер',brand:'Марка',model:'Модель',category:'Категория (например D/M3)',owner:'Собственник',body_number:'Номер кузова',chassis_number:'Номер шасси'};
+const labels:Record<string,string> = {vin:'VIN (если указан)',reg_number:'Государственный номер',brand:'Марка',model:'Модель',category:'Категория (например D/M3)',owner:'Собственник'};
 function notice(text:string){$('notice').textContent=text;}
-async function api(url:string, options:RequestInit={}){const headers=new Headers(options.headers);if(profile)headers.set('x-csrf-token',profile.csrf);if(options.body&&!(options.body instanceof FormData))headers.set('content-type','application/json');const response=await fetch('/api'+url,{...options,headers});const data=await response.json();if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;}
+async function api(url:string, options:RequestInit={}){const headers=new Headers(options.headers);if(profile)headers.set('x-csrf-token',profile.csrf);if(options.body&&!(options.body instanceof FormData))headers.set('content-type','application/json');const response=await fetch('/api'+url,{...options,headers});const data=await response.json();if(!response.ok){const error=new Error(typeof data.detail==='string'?data.detail:data.detail?.message||'Проверьте заполненные поля');Object.assign(error,{status:response.status,detail:data.detail});throw error;}return data;}
 function row(text:string,button?:string,action?:()=>void){const r=document.createElement('div');r.className='row';const span=document.createElement('span');span.textContent=text;r.append(span);if(button){const b=document.createElement('button');b.textContent=button;b.onclick=action!;r.append(b);}return r;}
 function tab(id:string){if(poll)clearTimeout(poll);for(const n of ['documents','review','history','vehicle-card','admin'])$(n).hidden=n!==id;document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(b=>{const active=b.dataset.tab===(id==='review'?'documents':id==='vehicle-card'?'history':id);b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});$('section-name').textContent=({documents:'Документы',review:'Проверка документа',history:'Транспорт и осмотры','vehicle-card':'Карточка транспорта',admin:'Управление'} as Record<string,string>)[id];}
 let documents:any[]=[], documentFilter='all';
@@ -20,14 +20,47 @@ function renderDocuments(){
 async function refresh(){documents=await api('/documents');renderDocuments();}
 async function enter(){profile=await api('/me');$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('identity').textContent=profile.username+' · '+profile.roles.map(r=>r==='manager'?'Ответственный сотрудник':'Механик').join(', ');$('admin-tab').hidden=!profile.roles.includes('manager');$('upload-box').hidden=!profile.roles.includes('mechanic');tab('documents');await refresh();}
 async function safe(action:()=>Promise<any>){try{await action();}catch(e){notice((e as Error).message);}}
-async function open(id:number|null){currentDoc=id;requestKey=crypto.randomUUID();tab('review');$('doc-number').textContent=String(id);if(id!==null)$<HTMLImageElement>('original').src=`/api/documents/${id}/original`;$('confirm-form').querySelectorAll('input,textarea,select').forEach(e=>(e as HTMLInputElement).disabled=false);$<HTMLFormElement>('confirm-form').reset();$('fields').replaceChildren();for(const [name,title] of Object.entries(labels)){const label=document.createElement('label');label.textContent=title;const input=document.createElement('input');input.name=name;input.required=['reg_number','brand','model','category','owner'].includes(name);input.maxLength=200;label.append(input);$('fields').append(label);}setupReviewMode(id===null);await state(true);}
-async function state(fill=false){if(currentDoc===null){$("job-state").textContent="Ручной ввод — документ не требуется";$<HTMLButtonElement>("confirm-button").disabled=!profile.roles.includes("mechanic");return;}const data=await api(`/documents/${currentDoc}/recognition`);renderReviewImages(data.images||[]);const j=data.job;const busy=j&&['queued','processing'].includes(j.status);$('job-state').textContent=(j?({queued:'Ожидание обработчика',processing:'Распознавание',completed:'Черновик готов — сверьте каждое поле',failed:'Распознавание не удалось. Доступен ручной ввод.'} as any)[j.status]:'Ручной ввод')+(j?.error?' · '+j.error:'')+(data.warnings?.length?' · '+data.warnings.join(' '):'')+(data.inspection_id?' · Осмотр уже подтверждён № '+data.inspection_id:'');$('raw-text').textContent=j?.raw_text||'Текст пока отсутствует';$<HTMLButtonElement>('retry').disabled=busy||!!data.inspection_id;$('retry').hidden=!profile.roles.includes('mechanic');$<HTMLButtonElement>('confirm-button').disabled=busy||!!data.inspection_id||!profile.roles.includes('mechanic');if(fill||!busy&&$('fields').dataset.pending==='1'){for(const field of data.fields){const input=$<HTMLFormElement>('confirm-form').elements.namedItem(field.name) as HTMLInputElement;if(input)input.value=field.verified_value??field.original_value??'';}}$('fields').dataset.pending=busy?'1':'0';if(busy)poll=window.setTimeout(()=>safe(()=>state()),2000);}
+async function open(id:number|null){reviewReady=false;scheduleReady=false;updateSaveButton();currentDoc=id;requestKey=crypto.randomUUID();tab('review');$('doc-number').textContent=String(id);if(id!==null)$<HTMLImageElement>('original').src=`/api/documents/${id}/original`;$('confirm-form').querySelectorAll('input,textarea,select').forEach(e=>(e as HTMLInputElement).disabled=false);$<HTMLFormElement>('confirm-form').reset();$('fields').replaceChildren();for(const [name,title] of Object.entries(labels)){const label=document.createElement('label');label.textContent=title;const input=document.createElement('input');input.name=name;input.required=['reg_number','brand','model','category','owner'].includes(name);input.maxLength=name==='owner'?400:200;input.oninput=()=>{input.dataset.edited='1';};label.append(input);$('fields').append(label);}setupReviewMode(id===null);await state(true);await loadSchedule();}
+async function state(fill=false){if(currentDoc===null){$("job-state").textContent="Ручной ввод — документ не требуется";reviewReady=profile.roles.includes("mechanic");updateSaveButton();return;}const requestedDoc=currentDoc;const data=await api(`/documents/${requestedDoc}/recognition`);if(currentDoc!==requestedDoc)return;renderReviewImages(data.images||[]);const j=data.job;const busy=j&&['queued','processing'].includes(j.status);$('job-state').textContent=(j?({queued:'Ожидание обработчика',processing:'Распознавание',completed:'Черновик готов — сверьте каждое поле',failed:'Распознавание не удалось. Доступен ручной ввод.'} as any)[j.status]:'Ручной ввод')+(j?.error?' · '+j.error:'')+(data.warnings?.length?' · '+data.warnings.join(' '):'')+(data.inspection_id?' · Запись уже сохранена № '+data.inspection_id:'');$('raw-text').textContent=j?.raw_text||'Текст пока отсутствует';$<HTMLButtonElement>('retry').disabled=busy||!!data.inspection_id;$('retry').hidden=!profile.roles.includes('mechanic');reviewReady=!busy&&!data.inspection_id&&profile.roles.includes('mechanic');updateSaveButton();if(fill||!busy&&$('fields').dataset.pending==='1'){for(const field of data.fields){const input=$<HTMLFormElement>('confirm-form').elements.namedItem(field.name) as HTMLInputElement;if(input&&!input.dataset.edited)input.value=field.verified_value??field.original_value??'';}}$('fields').dataset.pending=busy?'1':'0';if(busy)poll=window.setTimeout(()=>safe(()=>state()),2000);}
 $<HTMLFormElement>('login-form').onsubmit=e=>{e.preventDefault();safe(async()=>{const f=new FormData(e.target as HTMLFormElement);await api('/login',{method:'POST',body:JSON.stringify(Object.fromEntries(f))});notice('');await enter();});};
 $('logout').onclick=()=>safe(async()=>{await api('/logout',{method:'POST'});location.reload();});
 $<HTMLFormElement>('upload-form').onsubmit=e=>{e.preventDefault();safe(async()=>{const button=(e.target as HTMLFormElement).querySelector('button')!;button.disabled=true;try{const result=await api('/documents',{method:'POST',body:new FormData(e.target as HTMLFormElement)});notice(result.duplicate?'Этот комплект СТС уже загружен':'Фотографии СТС загружены');await open(result.id);}finally{button.disabled=false;}});};
 $('refresh').onclick=()=>safe(refresh);$('back').onclick=()=>safe(async()=>{tab('documents');await refresh();});
-$('retry').onclick=()=>safe(async()=>{await api(`/documents/${currentDoc}/retry`,{method:'POST'});await state();});
-$<HTMLFormElement>('confirm-form').onsubmit=e=>{e.preventDefault();safe(async()=>{const f=new FormData(e.target as HTMLFormElement);const values=Object.fromEntries(Object.keys(labels).map(k=>[k,String(f.get(k)||'')]));const body={request_key:requestKey,values,datetime:f.get('datetime'),mileage:Number(f.get('mileage')),result:f.get('result'),remarks:f.get('remarks'),conclusion:f.get('conclusion')};const result=await api(currentDoc===null?"/inspections/manual":`/documents/${currentDoc}/confirm`,{method:'POST',body:JSON.stringify(body)});notice('Осмотр № '+result.id+' подтверждён и сохранён');if(currentDoc===null){tab("history");await history();}else await state();});};
+$('retry').onclick=()=>safe(async()=>{await api(`/documents/${currentDoc}/retry`,{method:'POST'});$('fields').querySelectorAll<HTMLInputElement>('input').forEach(input=>{if(!input.value.trim())delete input.dataset.edited;});await state(true);});
+$<HTMLFormElement>('confirm-form').onsubmit=e=>{
+ e.preventDefault();safe(async()=>{
+  const form=e.target as HTMLFormElement;const f=new FormData(form);
+  const values=Object.fromEntries(Object.keys(labels).map(k=>[k,String(f.get(k)||'')]));
+  const body={request_key:requestKey,values,datetime:f.get('datetime'),result:f.get('result')||null,remarks:f.get('remarks')||'',conclusion:f.get('conclusion')||null};
+  $<HTMLButtonElement>('confirm-button').disabled=true;
+  try{
+   const result=await api(currentDoc===null?'/inspections/manual':`/documents/${currentDoc}/confirm`,{method:'POST',body:JSON.stringify(body)});
+   notice('Запись № '+result.id+' сохранена');
+   if(currentDoc===null){tab('history');await history();}else await state();
+  }catch(error){
+   const detail=(error as Error&{detail?:any}).detail;
+   if(detail?.appointment){applyAppointment(detail.appointment);requestKey=crypto.randomUUID();}
+   throw error;
+  }finally{updateSaveButton();}
+ });
+};
+let reviewReady=false,scheduleReady=false,scheduleGeneration=0;
+function updateSaveButton(){$<HTMLButtonElement>('confirm-button').disabled=!reviewReady||!scheduleReady;}
+function applyAppointment(data:any){
+ $<HTMLInputElement>('schedule-date').min=data.today;$<HTMLInputElement>('schedule-date').value=data.date;
+ $<HTMLInputElement>('schedule-time').value=data.time;
+ ($<HTMLFormElement>('confirm-form').elements.namedItem('datetime') as HTMLInputElement).value=data.datetime;
+ $('schedule-info').textContent=(data.moved?'На выбранную дату свободного времени нет. Предложен следующий четверг. ':'')+'Свободных мест в этот день: '+data.free_slots+' из '+data.capacity+'. Время назначается по порядку.';
+ $('schedule-error').hidden=true;scheduleReady=true;updateSaveButton();
+}
+async function loadSchedule(date?:string){
+ const generation=++scheduleGeneration;scheduleReady=false;updateSaveButton();$('schedule-info').textContent='Проверяем свободное время…';$('schedule-error').hidden=true;
+ try{const data=await api('/schedule'+(date?'?date='+encodeURIComponent(date):''));if(generation===scheduleGeneration)applyAppointment(data);}
+ catch(error){if(generation===scheduleGeneration){$('schedule-info').textContent='';$('schedule-error').textContent=(error as Error).message;$('schedule-error').hidden=false;}throw error;}
+}
+$('schedule-date').onchange=()=>safe(()=>loadSchedule($<HTMLInputElement>('schedule-date').value));
+$('schedule-refresh').onclick=()=>safe(()=>loadSchedule($<HTMLInputElement>('schedule-date').value));
+
 async function history(q=''){
  const [vehicles,inspections]=await Promise.all([api('/vehicles?q='+encodeURIComponent(q)),api('/inspections?q='+encodeURIComponent(q))]);
  const name=(v:any)=>[v.brand,v.model].filter(Boolean).join(' ');
@@ -37,13 +70,13 @@ async function history(q=''){
  const plate=document.createElement('button');plate.className='vehicle-plate';plate.textContent=v.reg_number;plate.onclick=()=>safe(()=>openVehicle(String(v.id)));
  return [plate,name(v),badge(v.category),v.owner,v.vin||'Не указан',link];
  }));
- registryTable('inspection-list',['Дата и время','Транспорт','Собственник','Результат','Пробег','Заключение','Документ'],inspections.map((i:any)=>{
+ registryTable('inspection-list',['Дата и время','Транспорт','Собственник','Результат','Заключение','Документ'],inspections.map((i:any)=>{
   const date=String(i.datetime).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
   const transport=document.createElement('div');const plate=document.createElement('strong');plate.textContent=i.reg_number;const model=document.createElement('small');model.textContent=name(i);transport.append(plate,model);
   const action=document.createElement('button');action.textContent='Открыть →';action.onclick=()=>safe(()=>open(i.document_id));
   return [date?`${date[3]}.${date[2]}.${date[1]}, ${date[4]}`:i.datetime,transport,i.owner,
-   i.source==='legacy'?badge('Не указан'):badge(i.result==='passed'?'Соответствует':'Не соответствует',i.result==='passed'?'confirmed':'failed'),
-   i.mileage==null?'—':Number(i.mileage).toLocaleString('ru-RU')+' км',i.conclusion||'—',i.document_id?action:'Не прикреплён'];
+   !i.result?badge(i.status==='scheduled'?'Запланировано':'Не указан'):badge(i.result==='passed'?'Соответствует':'Не соответствует',i.result==='passed'?'confirmed':'failed'),
+   i.conclusion||'—',i.document_id?action:'Не прикреплён'];
  }));
 }
 function registryTable(id:string,headers:string[],rows:(string|HTMLElement)[][]){
@@ -72,12 +105,12 @@ function setupReviewMode(manual:boolean){
  const review=document.querySelector<HTMLElement>('.review')!;review.classList.toggle('manual-mode',manual);(review.firstElementChild as HTMLElement).hidden=manual;$('retry').hidden=manual;
  $('doc-number').textContent=manual?'— ручной ввод':String(currentDoc);
  const checkbox=document.querySelector<HTMLInputElement>('#confirm-form input[type=checkbox]')!;
- if(checkbox.parentElement?.lastChild)checkbox.parentElement.lastChild.textContent=manual?'Я проверил введённые реквизиты и подтверждаю результаты осмотра':'Я сверил реквизиты с оригиналом и подтверждаю введённые результаты осмотра';
+ if(checkbox.parentElement?.lastChild)checkbox.parentElement.lastChild.textContent=manual?'Я проверил введённые реквизиты':'Я сверил реквизиты с фотографиями СТС';
 }
 safe(async()=>{try{await enter();}catch{ $('login').hidden=false; }});
 
 let vehicleCard:any;
-const vehicleLabels:Record<string,string> = {reg_number:'Государственный номер',brand:'Марка',model:'Модель',category:'Категория',owner:'Собственник',vin:'VIN',body_number:'Номер кузова',chassis_number:'Номер шасси'};
+const vehicleLabels:Record<string,string> = {reg_number:'Государственный номер',brand:'Марка',model:'Модель',category:'Категория',owner:'Собственник',vin:'VIN'};
 async function openVehicle(id:string){
  const data=await api('/vehicles/'+encodeURIComponent(id));vehicleCard=data;notice('');tab('vehicle-card');renderVehicle();
 }
@@ -94,9 +127,9 @@ function renderVehicle(){
   const value=document.createElement('dd');value.textContent=v[key]||'Не указан';list.append(term,value);
  }
  renderVehiclePhoto();
- registryTable('vehicle-inspections',['Дата и время','Результат','Пробег','Заключение'],vehicleCard.inspections.map((i:any)=>{
+ registryTable('vehicle-inspections',['Дата и время','Результат','Заключение'],vehicleCard.inspections.map((i:any)=>{
   const date=String(i.datetime).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
-  return [date?`${date[3]}.${date[2]}.${date[1]}, ${date[4]}`:i.datetime,i.result?i.result==='passed'?'Соответствует':'Не соответствует':'Не указан',i.mileage==null?'—':Number(i.mileage).toLocaleString('ru-RU')+' км',i.conclusion||'—'];
+  return [date?`${date[3]}.${date[2]}.${date[1]}, ${date[4]}`:i.datetime,i.result?i.result==='passed'?'Соответствует':'Не соответствует':'Не указан',i.conclusion||'—'];
  }));
 }
 function renderVehiclePhoto(){

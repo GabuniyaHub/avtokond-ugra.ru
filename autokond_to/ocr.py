@@ -9,6 +9,7 @@ from PIL import Image, ImageOps
 from .db import DATA, db
 from .document_images import image_rows
 from .plate_ocr import recognize_plate
+from .field_ocr import recognize_vin, recognize_owner
 
 FIELDS = ('vin', 'reg_number', 'brand', 'model', 'category', 'owner', 'year', 'body_number', 'chassis_number')
 
@@ -63,20 +64,30 @@ def extract(text):
                     number = re.search(r'(?<![A-Z0-9])[A-ZА-Я0-9]{8,17}(?![A-Z0-9])', tail.upper())
                     if number and any(char.isdigit() for char in number.group()):
                         output[field] = number.group()
-    start = next((i + 1 for i, line in enumerate(lines) if re.search(r'СОБСТВЕННИК', line, re.I)), None)
-    if start is not None:
-        owner = []
-        for line in lines[start:start + 10]:
-            if re.search(r'РЕСПУБЛИКА|КРАЙ|ОБЛАСТЬ|СУБЪЕКТ|РАЙОН |НАС[., ]|УЛИЦА|ОСОБЫЕ|ХАНТЫ|ОКРУГ', line, re.I):
-                break
-            if re.search(r'[А-Яа-яЁё]', line) and not re.search(r'[a-zA-Z]', line):
-                owner.append(line)
-        output['owner'] = ' '.join(owner)
-    if not output['owner']:
-        owner = re.search(r'(?:ООО|МКУ|АО|ИП)\s+[«"].+?[»"]', text)
-        if owner:
-            output['owner'] = owner.group()
+    output['owner'] = extract_owner(text)
     return output
+
+
+def extract_owner(text):
+    lines=[re.sub(r'\s+',' ',line).strip() for line in text.splitlines() if line.strip()]
+    start=next((i for i,line in enumerate(lines) if re.search(r'СОБСТВЕННИК(?!\s*,)|ВЛАДЕЛЕЦ',line,re.I)),None)
+    if start is None:
+        match=re.search(r'(?:ООО|МКУ|АО|ИП)\s+[«"].+?[»"]',text)
+        return match.group() if match else ''
+    owner=[]
+    tail=re.sub(r'^.*?(?:\)|СОБСТВЕННИК\s*[:：])','',lines[start],count=1,flags=re.I)
+    candidates=([tail] if tail!=lines[start] and len(tail)>5 else [])+lines[start+1:start+13]
+    for line in candidates:
+        if re.search(r'РЕСПУБЛИК|КРАЙ|ОБЛАСТЬ|СУБЪЕКТ|^\W*РАЙОН\s|НАС[., ]|УЛИЦА|ОСОБЫЕ|ХАНТЫ|ОКРУГ',line,re.I):break
+        if re.search(r'[a-zA-Z]{3,}',line):continue
+        line=re.sub(r'[a-zA-Z]+','',line).strip(' |_*+.,;:—-^"“”')
+        tokens=re.findall(r'[А-ЯЁа-яё-]+',line)
+        if not tokens:continue
+        # Не переносим в ФИО/наименование слитный OCR-мусор и смешанный регистр.
+        if any(len(token)>25 and '-' not in token or (sum(c.isupper() for c in token)>len(token)*.7 and any(c.islower() for c in token)) for token in tokens):continue
+        if not any(len(token)>=3 for token in tokens):continue
+        owner.append(line)
+    return ' '.join(owner).strip()
 
 
 def recognize(image):
@@ -139,7 +150,17 @@ def recognize(image):
             fields['reg_number'], plate_text = recognize_plate(image.rotate(best_angle, expand=True))
         except (subprocess.TimeoutExpired, RuntimeError):
             plate_text = 'Строку госномера не удалось прочитать; доступен ручной ввод.'
-    return fields, best_text + '\n\n--- Дополнительный проход ---\n' + alternate + '\n\n--- Чёрно-белый проход ---\n' + binary_text + '\n\n--- Строка госномера ---\n' + plate_text
+    vin_text,owner_text='',''
+    oriented=image.rotate(best_angle,expand=True)
+    if not owner_side and not fields['vin']:
+        try:fields['vin'],vin_text=recognize_vin(oriented)
+        except (RuntimeError,subprocess.TimeoutExpired):vin_text='Не удалось уверенно выделить VIN; сверьте по СТС.'
+    if owner_side:
+        try:
+            owner_value,owner_text=recognize_owner(oriented,extract_owner)
+            if owner_value:fields['owner']=owner_value
+        except (RuntimeError,subprocess.TimeoutExpired):owner_text='Не удалось дополнительно прочитать собственника; сверьте по СТС.'
+    return fields, best_text + '\n\n--- Дополнительный проход ---\n' + alternate + '\n\n--- Чёрно-белый проход ---\n' + binary_text + '\n\n--- Строка госномера ---\n' + plate_text + '\n\n--- Строка VIN ---\n' + vin_text + '\n\n--- Owner crop ---\n' + owner_text
 
 
 def merge_sides(results):
@@ -155,6 +176,8 @@ def merge_sides(results):
         else:
             role = 'unknown'
         roles.append(role)
+        if role=='owner' and 'OWNER_REVIEW_REQUIRED' in text:
+            notes.append('Сведения о собственнике прочитаны частично. Проверьте и дополните их по СТС.')
         # Особые отметки на обороте тоже могут содержать VIN/номера: они
         # не должны заменять реквизиты с транспортной стороны.
         for name, value in values.items():

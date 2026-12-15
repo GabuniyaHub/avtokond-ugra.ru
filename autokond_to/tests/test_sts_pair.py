@@ -56,7 +56,7 @@ def test_two_sides_one_document_owner_isolated_and_images_private(isolated, monk
         assert 'транспорта' in recognition['images'][1]['label']
         assert len(recognition['images'])==2
         for side in recognition['images']:assert c.get(side['url']).status_code==200
-        data={'request_key':'pair-confirm-test-12345','values':values,'datetime':'2026-12-17T09:30','mileage':10000,'result':'passed','conclusion':'Проверено'}
+        data={'request_key':'pair-confirm-test-12345','values':values,'datetime':'2026-12-17T08:00','mileage':10000,'result':'passed','conclusion':'Проверено'}
         assert c.post(f'/api/documents/{doc}/confirm',json=data).status_code==200
         identity=c.get('/api/vehicles').json()[0]['id']
         card=c.get(f'/api/vehicles/{identity}').json();assert len(card['photos'])==2
