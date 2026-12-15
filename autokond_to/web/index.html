@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Автоконд-ТО — рабочий кабинет</title><link rel="stylesheet" href="/style.css?v=7"><link rel="stylesheet" href="/cabinet.css?v=7"></head>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Автоконд-ТО — рабочий кабинет</title><link rel="stylesheet" href="/style.css?v=8"><link rel="stylesheet" href="/cabinet.css?v=8"></head>
 <body><header><a href="/">АВТОКОНД</a><span>Учёт технических осмотров</span><button id="logout" hidden>Выйти</button></header>
 <main><div id="notice" role="status" aria-live="polite"></div>
 <section id="login"><h1>Рабочий кабинет</h1><p>Загрузите документ, проверьте реквизиты и подтвердите результаты осмотра.</p><form id="login-form"><label>Логин<input name="username" autocomplete="username" required></label><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><button>Войти</button></form></section>
@@ -14,7 +14,7 @@
 <section id="history" hidden><h2>Транспорт и история осмотров</h2><form id="search-form"><input name="q" placeholder="Госномер, VIN или собственник" aria-label="Поиск"><button>Найти</button></form><h3>Карточки транспорта</h3><div id="vehicle-list"></div><h3>Записи и осмотры</h3><p>Здесь показаны новые осмотры и записи из существующего реестра Автоконда. Отсутствующие в старой базе результаты и документы отмечены отдельно.</p><div id="inspection-list"></div></section>
 <section id="vehicle-card" hidden>
 <button id="vehicle-back" class="secondary">← К транспорту и осмотрам</button>
-<div class="vehicle-heading"><div><h1 id="vehicle-title"></h1><p id="vehicle-subtitle"></p></div><button id="vehicle-edit">Редактировать</button></div>
+<div class="vehicle-heading"><div><h1 id="vehicle-title"></h1><p id="vehicle-subtitle"></p></div><div class="vehicle-heading-actions"><button id="vehicle-edit">Редактировать</button><button id="vehicle-delete" class="delete-button">Удалить запись</button></div></div>
 <div class="vehicle-layout"><article class="vehicle-panel"><h2>Фотография СТС</h2><div id="vehicle-photo"></div></article>
 <article class="vehicle-panel"><h2 id="vehicle-fields-heading">Реквизиты транспорта</h2><dl id="vehicle-values"></dl>
 <form id="vehicle-form" hidden><div id="vehicle-fields" class="fields"></div><p id="vehicle-error" role="alert" hidden></p><div class="vehicle-actions"><button id="vehicle-save">Сохранить изменения</button><button type="button" id="vehicle-cancel" class="secondary">Отмена</button></div></form></article></div>
@@ -22,4 +22,4 @@
 </section>
 <dialog id="photo-dialog"><button id="photo-close" class="secondary">Закрыть ×</button><img id="photo-large" alt="Фотография СТС в полном размере"></dialog>
 <section id="admin" hidden><h2>Управление</h2><p>Роль ответственного сотрудника не даёт права подтверждать осмотр. Совмещение назначается явно.</p><form id="user-form"><h3>Добавить пользователя</h3><label>Логин<input name="username" minlength="3" required></label><label>Пароль<input name="password" type="password" minlength="12" required></label><label class="check"><input type="checkbox" name="mechanic">Механик</label><label class="check"><input type="checkbox" name="manager">Ответственный сотрудник</label><button>Создать</button></form><div id="user-list"></div><h3>Категории транспорта</h3><form id="dictionary-form"><label>Через запятую<input name="categories" required></label><button>Сохранить справочник</button></form></section>
-</div></section></main><footer>ООО «Автоконд» · Учёт технических осмотров · 2026</footer><script type="module" src="/app.js?v=7"></script></body></html>
+</div></section></main><footer>ООО «Автоконд» · Учёт технических осмотров · 2026</footer><script type="module" src="/app.js?v=8"></script></body></html>

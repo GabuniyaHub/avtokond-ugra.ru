@@ -120,3 +120,40 @@ def save_card(identity, data, u):
                       tuple(values[k] for k in EDITABLE) + (int(identity),))
             audit(c, u['id'], 'vehicles', int(identity), 'update', {k: before.get(k) for k in EDITABLE}, values)
     return get_card(identity, u)
+
+
+class VehicleDelete(BaseModel):
+    version: str = Field(min_length=64, max_length=64)
+
+
+def delete_card(identity, data, u):
+    """Удаляем карточку и её записи атомарно; документы и аудит сохраняются."""
+    with db() as c:
+        attached = legacy.database_path().exists()
+        if attached:
+            try:
+                c.execute('ATTACH DATABASE ? AS registry', (legacy.database_path().resolve().as_uri() + '?mode=rw',))
+            except sqlite3.OperationalError:
+                raise HTTPException(503, 'Прежний реестр недоступен. Запись не удалена')
+        c.execute('BEGIN IMMEDIATE')
+        before = read_vehicle(identity, c)
+        if version(before) != data.version:
+            raise HTTPException(409, 'Карточку уже изменили. Откройте её заново перед удалением')
+        number = before['reg_number'].replace(' ', '').upper()
+        legacy_rows = [dict(r) for r in c.execute('SELECT * FROM registry.buses')] if attached else []
+        legacy_rows = [r for r in legacy_rows if r['reg_number'].replace(' ', '').upper() == number]
+        native = [dict(r) for r in c.execute('SELECT * FROM vehicles') if r['reg_number'].replace(' ', '').upper() == number]
+        for vehicle in native:
+            vid = vehicle['id']
+            history = [dict(r) for r in c.execute('SELECT * FROM inspections WHERE vehicle_id=?', (vid,))]
+            documents = [r['id'] for r in c.execute('SELECT id FROM documents WHERE vehicle_id=?', (vid,))]
+            audit(c, u['id'], 'vehicles', vid, 'delete', {'vehicle': vehicle, 'inspections': history, 'document_ids': documents})
+            c.execute('DELETE FROM inspections WHERE vehicle_id=?', (vid,))
+            c.execute('UPDATE documents SET vehicle_id=NULL WHERE vehicle_id=?', (vid,))
+            c.execute('DELETE FROM vehicles WHERE id=?', (vid,))
+        for row in legacy_rows:
+            extra = c.execute('SELECT values_json FROM legacy_vehicle_details WHERE legacy_id=?', (row['id'],)).fetchone()
+            audit(c, u['id'], 'legacy_vehicles', row['id'], 'delete', {'record': row, 'details': json.loads(extra[0]) if extra else {}})
+            c.execute('DELETE FROM legacy_vehicle_details WHERE legacy_id=?', (row['id'],))
+            c.execute('DELETE FROM registry.buses WHERE id=?', (row['id'],))
+    return {'deleted': True}

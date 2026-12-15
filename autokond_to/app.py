@@ -19,7 +19,7 @@ from .db import DATA, audit, db, initialize, password_hash
 from .ocr import FIELDS
 from . import legacy, scheduling
 from .document_images import image_rows, public_images
-from .vehicle_cards import VehicleUpdate, get_card, save_card
+from .vehicle_cards import VehicleUpdate, VehicleDelete, get_card, save_card, delete_card
 
 
 @asynccontextmanager
@@ -305,6 +305,13 @@ def update_vehicle_card(identity: str, data: VehicleUpdate, u=Depends(user)):
     if not set(u['roles'].split(',')) & {'manager', 'mechanic'}:
         raise HTTPException(403, 'Недостаточно прав')
     return save_card(identity, data, u)
+
+
+@app.delete('/api/vehicles/{identity}')
+def delete_vehicle_card(identity: str, data: VehicleDelete, u=Depends(user)):
+    if not set(u['roles'].split(',')) & {'manager', 'mechanic'}:
+        raise HTTPException(403, 'Недостаточно прав')
+    return delete_card(identity, data, u)
 
 
 @app.get('/api/inspections')

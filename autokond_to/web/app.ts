@@ -146,6 +146,15 @@ function renderVehiclePhoto(){
 }
 $('photo-close').onclick=()=>$<HTMLDialogElement>('photo-dialog').close();
 $('vehicle-back').onclick=()=>safe(async()=>{tab('history');await history($<HTMLInputElement>('search-form').querySelector<HTMLInputElement>('input')!.value);});
+$('vehicle-delete').onclick=()=>{
+ const card=vehicleCard;
+ if(!confirm(`Удалить карточку ${card.vehicle.reg_number} и все связанные записи осмотров?\nЗанятое время освободится. Загруженные документы сохранятся в разделе «Документы».`))return;
+ const button=$<HTMLButtonElement>('vehicle-delete');button.disabled=true;
+ safe(async()=>{try{
+  await api('/vehicles/'+encodeURIComponent(card.vehicle.id),{method:'DELETE',body:JSON.stringify({version:card.version})});
+  vehicleCard=undefined;tab('history');await history('');notice('Запись удалена. Время в расписании освобождено');
+ }finally{button.disabled=false;}});
+};
 $('vehicle-edit').onclick=()=>{
  const v=vehicleCard.vehicle;const fields=$('vehicle-fields');fields.replaceChildren();
  for(const [name,title] of Object.entries(vehicleLabels)){
