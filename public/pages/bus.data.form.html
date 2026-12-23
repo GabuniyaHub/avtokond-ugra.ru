@@ -346,6 +346,7 @@
         // Глобальные переменные
         let authToken = localStorage.getItem('authToken');
         let currentUser = JSON.parse(localStorage.getItem('currentUser') || 'null');
+        let activeLoadController = null;
         let currentRecords = []; // Добавляем глобальную переменную для хранения записей
         let isEditing = false;
         let editingId = null;
@@ -414,11 +415,15 @@
             }
             
             // Перерисовка таблицы
-            loadData(false);
+            loadData(true);
         }
 
         // Загрузка данных
         async function loadData(showLoading = true) {
+            if (activeLoadController) activeLoadController.abort();
+            const controller = new AbortController();
+            activeLoadController = controller;
+            const timeout = setTimeout(() => controller.abort(), 12000);
             if (showLoading) {
                 refreshBtn.disabled = true;
                 refreshText.textContent = 'Загрузка...';
@@ -426,7 +431,7 @@
             }
 
             try {
-                const response = await fetch('/api/v1/bus-data');
+                const response = await fetch('/api/v1/bus-data', { signal: controller.signal, cache: 'no-store' });
                 
                 if (!response.ok) {
                     throw new Error(`HTTP ${response.status}`);
@@ -441,6 +446,7 @@
                     }
                 }
 
+                if (activeLoadController !== controller) return;
                 currentRecords = data; // Сохраняем записи в глобальную переменную
                 renderTable(data);
                 if (showLoading) {
@@ -448,22 +454,28 @@
                 }
 
             } catch (error) {
+                if (activeLoadController !== controller) return;
                 console.error('Ошибка загрузки:', error);
-                if (showLoading) {
-                    showToast('Ошибка загрузки данных', 'error');
-                }
+                const message = controller.signal.aborted
+                    ? 'Сервер долго не отвечает. Нажмите «Обновить», чтобы попробовать снова.'
+                    : 'Не удалось загрузить данные. Нажмите «Обновить», чтобы попробовать снова.';
+                if (showLoading) showToast(message, 'error');
                 tbody.innerHTML = `
                     <tr>
                         <td colspan="6" class="text-center empty-state">
                             <i class="fas fa-exclamation-triangle text-2xl mb-3 text-red-300"></i>
-                            <p class="text-gray-400">Не удалось загрузить данные</p>
+                            <p class="text-gray-400">${message}</p>
                         </td>
                     </tr>
                 `;
             } finally {
-                refreshBtn.disabled = false;
-                refreshText.textContent = 'Обновить';
-                refreshSpinner.classList.add('hidden');
+                clearTimeout(timeout);
+                if (activeLoadController === controller) {
+                    activeLoadController = null;
+                    refreshBtn.disabled = false;
+                    refreshText.textContent = 'Обновить';
+                    refreshSpinner.classList.add('hidden');
+                }
             }
         }
 
@@ -780,7 +792,6 @@
 
         // Инициализация
         updateAuthUI();
-        loadData(true);
 
         // Обновление по кнопке
         refreshBtn.addEventListener('click', () => loadData(true));
