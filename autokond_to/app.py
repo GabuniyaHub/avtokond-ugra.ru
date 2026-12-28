@@ -17,7 +17,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from .db import DATA, audit, db, initialize, password_hash
 from .ocr import FIELDS
-from . import legacy, scheduling
+from . import legacy, scheduling, groups
 from .document_images import image_rows, public_images
 from .vehicle_cards import VehicleUpdate, VehicleDelete, get_card, save_card, delete_card
 
@@ -25,6 +25,7 @@ from .vehicle_cards import VehicleUpdate, VehicleDelete, get_card, save_card, de
 @asynccontextmanager
 async def lifespan(app):
     initialize()
+    groups.setup()
     yield
 
 
@@ -40,6 +41,10 @@ def user(request: Request):
     if request.method not in ('GET', 'HEAD', 'OPTIONS'):
         if not secrets.compare_digest(request.headers.get('x-csrf-token', ''), hashlib.sha256((token+':csrf').encode()).hexdigest()):
             raise HTTPException(403, 'Обновите страницу: неверный CSRF-токен')
+    if row['roles']=='organization' and not re.fullmatch(
+            r'/api/(me|logout|schedule|fleet(/\d+)?|documents(/\d+/(recognition|original|images/\d+/original))?)',
+            request.url.path):
+        raise HTTPException(403,'Доступ только к кабинету организации')
     return dict(row)
 
 
@@ -96,7 +101,12 @@ def logout(request: Request, response: Response, u=Depends(user)):
 
 @app.post('/api/documents')
 async def upload(request: Request, file: UploadFile = File(...), owner_file: UploadFile | None = File(default=None), u=Depends(user)):
-    require(u, 'mechanic')
+    if u['roles'] != 'organization':
+        require(u, 'mechanic')
+    if u['roles']=='organization':
+        import shutil
+        if shutil.disk_usage(DATA).free < 96*1024**2:
+            raise HTTPException(507,'Недостаточно места для СТС. Обратитесь к диспетчеру')
     form = await request.form()
     uploads = [(key, value) for key, value in form.multi_items() if hasattr(value, 'filename')]
     if len(uploads) > 2 or any(key not in ('file', 'owner_file') for key, _ in uploads) or len({key for key, _ in uploads}) != len(uploads):
@@ -356,11 +366,14 @@ class UserUpdate(BaseModel):
 @app.put('/api/users/{identity}')
 def update_user(identity: int, data: UserUpdate, u=Depends(user)):
     require(u, 'manager')
-    if identity == u['id'] or not data.roles or not set(data.roles) <= {'manager', 'mechanic'}:
+    if identity == u['id'] or not data.roles or (data.roles != ['organization'] and not set(data.roles) <= {'manager', 'mechanic'}):
         raise HTTPException(422, 'Свою учётную запись здесь менять нельзя; проверьте роли')
     with db() as c:
         if not c.execute('SELECT 1 FROM users WHERE id=?', (identity,)).fetchone():
             raise HTTPException(404)
+        external = c.execute('SELECT 1 FROM fleet_accounts WHERE uid=?',(identity,)).fetchone()
+        if bool(external) != (data.roles == ['organization']):
+            raise HTTPException(409,'Нельзя менять тип учётной записи организации')
         c.execute('UPDATE users SET roles=?,active=? WHERE id=?', (','.join(data.roles), data.active, identity))
         if data.password:
             c.execute('UPDATE users SET password_hash=? WHERE id=?', (password_hash(data.password), identity))
@@ -393,4 +406,5 @@ def categories(values: list[str], u=Depends(user)):
     return {'ok': True}
 
 
+groups.install(app, user, require)
 app.mount('/', StaticFiles(directory=Path(__file__).parent/'web', html=True), name='workspace')

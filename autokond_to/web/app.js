@@ -63,7 +63,7 @@ function renderDocuments() {
     box.append(wrapper);
 }
 async function refresh() { documents = await api('/documents'); renderDocuments(); }
-async function enter() { profile = await api('/me'); $('login').hidden = true; $('workspace').hidden = false; $('logout').hidden = false; $('identity').textContent = profile.username + ' · ' + profile.roles.map(r => r === 'manager' ? 'Ответственный сотрудник' : 'Механик').join(', '); $('admin-tab').hidden = !profile.roles.includes('manager'); $('upload-box').hidden = !profile.roles.includes('mechanic'); tab('documents'); await refresh(); }
+async function enter() { profile = await api('/me'); if(profile.roles.includes('organization')){location.replace('/fleet.html');return;} $('fleet-link').hidden=!profile.roles.includes('manager'); $('login').hidden = true; $('workspace').hidden = false; $('logout').hidden = false; $('identity').textContent = profile.username + ' · ' + profile.roles.map(r => r === 'manager' ? 'Ответственный сотрудник' : 'Механик').join(', '); $('admin-tab').hidden = !profile.roles.includes('manager'); $('upload-box').hidden = !profile.roles.includes('mechanic'); tab('documents'); await refresh(); }
 async function safe(action) { try {
     await action();
 }
