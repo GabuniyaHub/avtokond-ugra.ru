@@ -2,13 +2,22 @@ const $ = (id) => document.getElementById(id);
 let profile, currentDoc, poll, requestKey;
 const labels = { vin: 'VIN (если указан)', reg_number: 'Государственный номер', brand: 'Марка', model: 'Модель', category: 'Категория (например D/M3)', owner: 'Собственник' };
 function notice(text) { $('notice').textContent = text; }
-async function api(url, options = {}) { const headers = new Headers(options.headers); if (profile)
-    headers.set('x-csrf-token', profile.csrf); if (options.body && !(options.body instanceof FormData))
-    headers.set('content-type', 'application/json'); const response = await fetch('/api' + url, { ...options, headers }); const data = await response.json(); if (!response.ok) {
-    const error = new Error(typeof data.detail === 'string' ? data.detail : data.detail?.message || 'Проверьте заполненные поля');
-    Object.assign(error, { status: response.status, detail: data.detail });
-    throw error;
-} return data; }
+async function api(url, options={}) {
+ const headers=new Headers(options.headers);
+ if(profile)headers.set('x-csrf-token',profile.csrf);
+ if(options.body&&!(options.body instanceof FormData))headers.set('content-type','application/json');
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),options.body instanceof FormData?120000:20000);
+ try {
+  const response=await fetch('/api'+url,{...options,headers,signal:controller.signal});
+  const data=await response.json();
+  if(!response.ok){const error=new Error(typeof data.detail==='string'?data.detail:'Проверьте заполненные поля');Object.assign(error,{status:response.status,detail:data.detail});throw error;}
+  return data;
+ } catch(error) {
+  if(controller.signal.aborted)throw new Error('Сервер долго не отвечает. Проверьте соединение и повторите попытку.');
+  throw error;
+ } finally {clearTimeout(timer);}
+}
 function row(text, button, action) { const r = document.createElement('div'); r.className = 'row'; const span = document.createElement('span'); span.textContent = text; r.append(span); if (button) {
     const b = document.createElement('button');
     b.textContent = button;
@@ -96,7 +105,7 @@ async function state(fill = false) { if (currentDoc === null) {
     }
 } $('fields').dataset.pending = busy ? '1' : '0'; if (busy)
     poll = window.setTimeout(() => safe(() => state()), 2000); }
-$('login-form').onsubmit = e => { e.preventDefault(); safe(async () => { const f = new FormData(e.target); await api('/login', { method: 'POST', body: JSON.stringify(Object.fromEntries(f)) }); notice(''); await enter(); }); };
+$('login-form').onsubmit=e=>{e.preventDefault();const button=e.target.querySelector('button');if(button.disabled)return;button.disabled=true;button.textContent='Входим…';notice('Проверяем данные входа…');safe(async()=>{try{const f=new FormData(e.target);await api('/login',{method:'POST',body:JSON.stringify(Object.fromEntries(f))});await enter();notice('');}finally{button.disabled=false;button.textContent='Войти';}});};
 $('logout').onclick = () => safe(async () => { await api('/logout', { method: 'POST' }); location.reload(); });
 $('upload-form').onsubmit = e => { e.preventDefault(); safe(async () => { const button = e.target.querySelector('button'); button.disabled = true; try {
     const result = await api('/documents', { method: 'POST', body: new FormData(e.target) });
